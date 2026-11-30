@@ -1,5 +1,5 @@
 import type { VoxelDebugState } from 'deck.gl-voxel-zarr';
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { CAMERA_COLORS, drawCameraOverview } from './camera-drawing.js';
 import { CHUNK_COLORS, drawChunkOutlines } from './chunk-drawing.js';
 import { Button } from './components/button.js';
@@ -10,7 +10,7 @@ import { NativeSelect, NativeSelectOption } from './components/native-select.js'
 import { Separator } from './components/separator.js';
 import type { ChunkInspectorView } from './types.js';
 
-/** Mount to inspect an example. Unmounting releases polling, subscriptions and the outline canvas. */
+/** Borrowed example view and callbacks for the shared chunk inspector. */
 export interface ChunkInspectorProps {
   readonly view: ChunkInspectorView;
   readonly onClose: () => void;
@@ -27,8 +27,31 @@ function signature(state: VoxelDebugState | undefined): string {
     : '';
 }
 
-/** Shared example inspector, positioned at the top right using the default light shadcn theme. */
-export function ChunkInspector({ view, onClose, onReload, slowRequests }: ChunkInspectorProps) {
+/** Options depend only on IDs, so camera priorities and loading statuses can reuse their elements. */
+const ChunkOptions = memo(
+  function ChunkOptions({ chunks }: Pick<VoxelDebugState, 'chunks'>) {
+    return chunks.map((chunk) => (
+      <NativeSelectOption key={chunk.id} value={chunk.id}>
+        {chunk.id}
+      </NativeSelectOption>
+    ));
+  },
+  (previous, next) =>
+    previous.chunks.length === next.chunks.length &&
+    previous.chunks.every((chunk, index) => chunk.id === next.chunks[index]?.id),
+);
+
+/**
+ * Shows chunk diagnostics and camera overlays without owning the reader or renderer.
+ * Unmounting stops polling and drawing and removes view and resize subscriptions.
+ * Keep prop references stable to skip renders caused by parent updates.
+ */
+export const ChunkInspector = memo(function ChunkInspector({
+  view,
+  onClose,
+  onReload,
+  slowRequests,
+}: ChunkInspectorProps) {
   const [state, setState] = useState<VoxelDebugState>();
   const [unsupportedReader, setUnsupportedReader] = useState(false);
   const [selectionPending, setSelectionPending] = useState(false);
@@ -315,11 +338,7 @@ export function ChunkInspector({ view, onClose, onReload, slowRequests }: ChunkI
                 onChange={(event) => setSelected(event.target.value)}
               >
                 <NativeSelectOption value="">All chunks</NativeSelectOption>
-                {chunks.map((chunk) => (
-                  <NativeSelectOption key={chunk.id} value={chunk.id}>
-                    {chunk.id}
-                  </NativeSelectOption>
-                ))}
+                <ChunkOptions chunks={chunks} />
               </NativeSelect>
               {selectedChunk ? (
                 <p id="debug-details" className="text-xs text-muted-foreground">
@@ -345,4 +364,4 @@ export function ChunkInspector({ view, onClose, onReload, slowRequests }: ChunkI
       </Card>
     </>
   );
-}
+});

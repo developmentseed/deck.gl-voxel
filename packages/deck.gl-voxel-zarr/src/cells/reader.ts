@@ -37,6 +37,12 @@ interface PendingTileLoad {
   key: string;
 }
 
+interface DebugMeshBoundsCache {
+  readonly exaggeration: number;
+  readonly clipBounds: CellClipBounds | undefined;
+  readonly ranges: Map<string, CellTile['bounds']>;
+}
+
 /** Returns each backing allocation once, including native arrays shared between scalar levels. */
 function getMeshBuffers(mesh: CellMesh): ReadonlySet<ArrayBufferLike> {
   const buffers = new Set<ArrayBufferLike>([
@@ -68,6 +74,8 @@ export class CellReader {
   private readonly chunks: ChunkCache<string, Chunk<DataType>>;
   private readonly meshCache = new Map<string, CellTile>();
   private readonly meshBufferRefs = new Map<ArrayBufferLike, number>();
+  private readonly unclippedDebugBounds = new WeakMap<CellMesh, DebugMeshBoundsCache>();
+  private readonly clippedDebugBounds = new WeakMap<CellMesh, DebugMeshBoundsCache>();
   private readonly displayed = new Map<string, CellTile>();
   private readonly pending = new Map<string, PendingTileLoad>();
   private selections = new Map<string, CellTileSelection>();
@@ -519,7 +527,47 @@ export class CellReader {
     });
   }
 
-  /** Normalizes requested and displayed contributions in common space. Clipped empty tiles have no outline. */
+  /**
+   * Caches displayed common-space bounds for immutable meshes without retaining evicted meshes.
+   * @param zRange - Half-open native Z index range; omit to cover the entire mesh.
+   * @param clipBounds - Kept common X/Y and physical-meter Z bounds applied before exaggeration.
+   */
+  private getDebugMeshBounds(
+    mesh: CellMesh,
+    zRange?: readonly [number, number],
+    clipBounds?: CellClipBounds,
+  ): CellTile['bounds'] {
+    // Refinement needs uncut bounds from the same mesh while its displayed cells may be clipped.
+    const cache = clipBounds ? this.clippedDebugBounds : this.unclippedDebugBounds;
+    let cached = cache.get(mesh);
+    const previousClip = cached?.clipBounds;
+    if (
+      !cached ||
+      cached.exaggeration !== this.exaggeration ||
+      clipBounds?.some((value, index) => value !== previousClip?.[index])
+    ) {
+      cached = {
+        exaggeration: this.exaggeration,
+        clipBounds: clipBounds ? [...clipBounds] : undefined,
+        ranges: new Map(),
+      };
+      cache.set(mesh, cached);
+    }
+    const key = zRange ? `${zRange[0]}:${zRange[1]}` : 'all';
+    let bounds = cached.ranges.get(key);
+    if (!bounds) {
+      bounds = getCellMeshBounds(mesh, this.exaggeration, zRange, clipBounds);
+      cached.ranges.set(key, bounds);
+    }
+    return bounds;
+  }
+
+  /**
+   * Captures normalized chunk contributions without starting reads.
+   * Geometry uses displayed common XYZ; pending refinement retains uncut requested bounds.
+   * @param clipBounds - Kept common X/Y and physical-meter Z bounds applied before exaggeration.
+   * @returns Undefined until a view selects tiles.
+   */
   getDebugState(clipBounds?: CellClipBounds): VoxelDebugState | undefined {
     if (!this.viewport || !this.selections.size) {
       return undefined;
@@ -537,7 +585,7 @@ export class CellReader {
       return {
         displayed:
           tile && clipBounds
-            ? getCellMeshBounds(tile.mesh, this.exaggeration, undefined, clipBounds)
+            ? this.getDebugMeshBounds(tile.mesh, undefined, clipBounds)
             : requested,
         requested,
         pending: this.pending.has(selection.id),
@@ -612,9 +660,8 @@ export class CellReader {
           cx = Math.floor(selection.columnOffset / factor / columns);
         for (let z = 0; z < selection.field.dimensions[2]; z += depth) {
           const chunkBounds = tile
-            ? getCellMeshBounds(
+            ? this.getDebugMeshBounds(
                 tile.mesh,
-                this.exaggeration,
                 [z, Math.min(z + depth, selection.field.dimensions[2])],
                 displayed ? clipBounds : undefined,
               )

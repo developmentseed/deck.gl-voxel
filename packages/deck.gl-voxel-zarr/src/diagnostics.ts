@@ -16,7 +16,7 @@ export interface VoxelDebugChunk {
   readonly empty?: boolean;
 }
 
-/** Read-only loading diagnostics. Cache bytes exclude displayed grids, GPU resources and in-flight decoding. */
+/** Read-only loading diagnostics. CPU cache bytes exclude GPU resources and in-flight decoding. */
 export interface VoxelDebugState {
   readonly frameIndex: number;
   readonly geometry: VoxelGeometry;
