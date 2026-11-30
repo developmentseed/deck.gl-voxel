@@ -93,10 +93,6 @@ body {
   text-decoration: underline;
   color: #325a78;
 }
-.controls input[type='range'] {
-  width: 100%;
-  accent-color: #305677;
-}
 .tooltip {
   position: fixed;
   z-index: 40;
