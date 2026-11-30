@@ -1,4 +1,4 @@
-import type { ZarrDebugState } from 'deck.gl-voxel-zarr';
+import type { VoxelDebugState } from 'deck.gl-voxel-zarr';
 import { BOX_EDGES, getCameraOverviewGeometry, projectOverviewPoint } from './camera-geometry.js';
 import { clearCanvas } from './canvas.js';
 import { CHUNK_COLORS } from './chunk-drawing.js';
@@ -19,7 +19,7 @@ const BOX_FACES = [
 /** Draws a separate view of the live camera and chunk grid without fetching data or allocating GPU resources. */
 export function drawCameraOverview(
   canvas: HTMLCanvasElement,
-  state: ZarrDebugState | undefined,
+  state: VoxelDebugState | undefined,
   volumeToClip: readonly number[] | undefined,
   volumeToCommon: readonly number[] | undefined,
   mode: '2d' | '3d',

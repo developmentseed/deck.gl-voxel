@@ -15,7 +15,7 @@ async function mesh(valid = true) {
       spacing: [-2, -3, -5],
       values: new Float32Array(8).fill(0.3),
       valueDimensions: [2, 2, 2],
-      valueScale: 1,
+      valueResolutionScale: 1,
       validity: new Uint8Array(8).fill(valid ? 1 : 0),
       ground: new Float32Array(4).fill(100),
       elevationScales: new Float32Array([1, 2]),
@@ -92,7 +92,7 @@ test('VoxelLayer cell bounds are null for no runs, removed cuboids or a zero-wid
 test('display bounds normalize both horizontal spacing signs in ordinary Cartesian grids', async () => {
   const mesh = await prepareCellMesh(
     {
-      valueScale: 1,
+      valueResolutionScale: 1,
       dimensions: [2, 2, 1],
       origin: [10, 20, 100],
       spacing: [-2, 3, 5],
@@ -119,7 +119,7 @@ test('display bounds normalize both horizontal spacing signs in ordinary Cartesi
 test('clipped displayed bounds agree with physical cuts, negative axes and native chunk Z ranges', async () => {
   const mesh = await prepareCellMesh(
     {
-      valueScale: 1,
+      valueResolutionScale: 1,
       dimensions: [2, 2, 2],
       origin: [10, 20, 110],
       spacing: [-2, 3, -5],

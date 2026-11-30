@@ -1,9 +1,9 @@
 import { Matrix4 } from '@math.gl/core';
-import type { ZarrDebugChunk, ZarrDebugState } from 'deck.gl-voxel-zarr';
+import type { VoxelDebugChunk, VoxelDebugState } from 'deck.gl-voxel-zarr';
 import { BOX_EDGES } from './camera-geometry.js';
 import { clearCanvas } from './canvas.js';
 
-export const CHUNK_COLORS: Record<ZarrDebugChunk['status'], string> = {
+export const CHUNK_COLORS: Record<VoxelDebugChunk['status'], string> = {
   outside: '#737373',
   queued: '#a16207',
   loading: '#0369a1',
@@ -55,10 +55,10 @@ function segment(
   context.lineTo(...end);
 }
 
-/** Draws chunk contribution bounds over a viewport in browser CSS pixels; it owns no renderer resources. */
+/** Draws chunk contribution bounds over a viewport in browser CSS pixels. It owns no renderer resources. */
 export function drawChunkOutlines(
   canvas: HTMLCanvasElement,
-  state: ZarrDebugState | undefined,
+  state: VoxelDebugState | undefined,
   matrix: readonly number[] | undefined,
   viewport: { x: number; y: number; width: number; height: number } | undefined,
   options: { outlines: boolean; selected: string },

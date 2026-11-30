@@ -3,7 +3,7 @@ import type { Vector3 } from '../types.js';
 /**
  * A grid with X changing fastest, then Y, then Z in each flat array.
  * XY uses deck.gl common coordinates. Z and ground use physical meters, before height stretching.
- * The origin is the outside corner of the first cell; spacing may be negative.
+ * The origin is the outside corner of the first cell. Spacing may be negative.
  */
 export interface CellGrid {
   readonly dimensions: Vector3;
@@ -14,9 +14,11 @@ export interface CellGrid {
   /** Sorted dense indices when retained values have been compacted. */
   readonly valueIndices?: Uint32Array;
   readonly valueDimensions: Vector3;
-  readonly valueScale: number;
+  /** Native XY cells covered by one stored value cell. Z keeps native resolution. */
+  readonly valueResolutionScale: number;
   readonly validity: Uint8Array;
-  readonly validityBits?: boolean;
+  /** One bit per native cell when true. Otherwise validity holds one byte per cell. @default false */
+  readonly validityIsBitPacked?: boolean;
   readonly ground: Float32Array;
   /** Common-space units per physical meter for each native row. */
   readonly elevationScales: Float32Array;
@@ -26,7 +28,7 @@ export interface CellGrid {
 export function cellValue(grid: CellGrid, x: number, y: number, z: number): number {
   const [w, h, d] = grid.dimensions;
   const index = x + w * (y + h * z);
-  const valid = grid.validityBits
+  const valid = grid.validityIsBitPacked
     ? (grid.validity[index >> 3] ?? 0) & (1 << (index & 7))
     : grid.validity[index];
   if (x < 0 || y < 0 || z < 0 || x >= w || y >= h || z >= d || !valid) {
@@ -34,7 +36,8 @@ export function cellValue(grid: CellGrid, x: number, y: number, z: number): numb
   }
   const [vw, vh] = grid.valueDimensions;
   const valueIndex =
-    Math.floor(x / grid.valueScale) + vw * (Math.floor(y / grid.valueScale) + vh * z);
+    Math.floor(x / grid.valueResolutionScale) +
+    vw * (Math.floor(y / grid.valueResolutionScale) + vh * z);
   if (grid.valueIndices) {
     let low = 0,
       high = grid.valueIndices.length;

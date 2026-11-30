@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { openZarrVolume } from '../dist/index.js';
+import { openZarrVolumeReader } from '../dist/index.js';
 
 const storeUrl = 'https://zarr.invalid';
 
@@ -93,15 +93,15 @@ for (const version of [2, 3]) {
     );
 
     await assert.rejects(
-      openZarrVolume(storeUrl, { field: 'grid' }),
+      openZarrVolumeReader(storeUrl, { field: 'grid' }),
       /requires an array path and a layout/,
     );
     await assert.rejects(
-      openZarrVolume(storeUrl, { field: 'grid', layout, maxCells: 5 }),
+      openZarrVolumeReader(storeUrl, { field: 'grid', layout, maxCells: 5 }),
       /maxCells is 5/,
     );
 
-    const reader = await openZarrVolume(storeUrl, { field: 'grid', layout });
+    const reader = await openZarrVolumeReader(storeUrl, { field: 'grid', layout });
     await assert.rejects(reader.readFrame(2), /outside the Zarr field/);
     assert.equal(reader.frameCount, 2);
     assert.ok(!requests.includes(chunkPath));
@@ -153,11 +153,11 @@ test('detects GeoZarr projection inherited from a parent and applies the array a
   };
 
   await assert.rejects(
-    openZarrVolume(storeUrl, { ...options, layout }),
+    openZarrVolumeReader(storeUrl, { ...options, layout }),
     /Remove the plain Zarr layout/,
   );
-  const reader = await openZarrVolume(storeUrl, options);
-  assert.equal(reader.level, '.');
+  const reader = await openZarrVolumeReader(storeUrl, options);
+  assert.equal(reader.levelPath, '.');
   assert.equal(reader.frameCount, 1);
   assert.ok(!requests.includes('/temperature/c/0/0/0'));
 
@@ -167,7 +167,7 @@ test('detects GeoZarr projection inherited from a parent and applies the array a
   assert.ok(frame.spacing[2] < 0);
   assert.deepEqual([...frame.values].map(Math.round), [30, 40, 10, 20, 70, 80, 50, 60]);
 
-  const plain = await openZarrVolume(`${storeUrl}/plain`, {
+  const plain = await openZarrVolumeReader(`${storeUrl}/plain`, {
     field: '.',
     layout: {
       axes: ['z', 'y', 'x'],
@@ -190,9 +190,9 @@ test('selects a forecast run and ensemble member without downloading other chunk
   const options = {
     field: 'grid',
     layout: { axes: [null, null, 'time', 'z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
-    selection: { 0: 1, 1: 2 },
+    fixedDimensionIndices: { 0: 1, 1: 2 },
   };
-  const reader = await openZarrVolume(storeUrl, options);
+  const reader = await openZarrVolumeReader(storeUrl, options);
   assert.equal(reader.frameCount, 2);
   const frame = await reader.readFrame(1);
   assert.deepEqual(frame.dimensions, [2, 1, 1]);
@@ -202,15 +202,15 @@ test('selects a forecast run and ensemble member without downloading other chunk
     ['/grid/c/1/2/1/0/0/0'],
   );
   await assert.rejects(
-    openZarrVolume(storeUrl, { ...options, selection: { 0: 1 } }),
+    openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1 } }),
     /requires a selection/,
   );
   await assert.rejects(
-    openZarrVolume(storeUrl, { ...options, selection: { 0: 2, 1: 0 } }),
+    openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 2, 1: 0 } }),
     /in-range integer/,
   );
   await assert.rejects(
-    openZarrVolume(storeUrl, { ...options, selection: { 0: 1, 1: 0, 2: 0 } }),
+    openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1, 1: 0, 2: 0 } }),
     /null axis/,
   );
 });
@@ -233,11 +233,11 @@ test('GeoZarr derives permuted spatial axes and selects an extra named dimension
     '/height/zarr.json': v3Array([2], [2], ['height'], { units: 'm' }),
     '/height/c/0': new Float32Array([5, 15]),
   });
-  const reader = await openZarrVolume(storeUrl, {
+  const reader = await openZarrVolumeReader(storeUrl, {
     field: 'grid',
     verticalDimension: 'height',
     verticalCoordinates: 'height',
-    selection: { 0: 1 },
+    fixedDimensionIndices: { 0: 1 },
   });
   const frame = await reader.readFrame(0);
   assert.deepEqual(frame.dimensions, [2, 2, 2]);
@@ -254,7 +254,7 @@ test('an opened synchronous store reads dense frames without HTTP or range capab
     ['/grid/zarr.json', encode(v3Array([1, 1, 2], [1, 1, 2]))],
     ['/grid/c/0/0/0', new Uint8Array(new Float32Array([0, 7]).buffer)],
   ]);
-  const reader = await openZarrVolume(store, {
+  const reader = await openZarrVolumeReader(store, {
     field: 'grid',
     layout: { axes: ['z', 'y', 'x'], origin: [10, 20, 30], spacing: [2, -3, 5] },
   });
@@ -269,7 +269,7 @@ test('an opened synchronous store reads dense frames without HTTP or range capab
   assert.ok(store.has('/grid/c/0/0/0'));
 });
 
-test('direct nonconsolidated metadata adapts start-index shards on an opened store', async (context) => {
+test('direct nonconsolidated metadata reads start-index shards on an opened store', async (context) => {
   context.mock.method(globalThis, 'fetch', () => {
     throw new Error('Unexpected HTTP request');
   });
@@ -307,7 +307,7 @@ test('direct nonconsolidated metadata adapts start-index shards on an opened sto
       return shard.slice(range.offset, range.offset + range.length);
     },
   };
-  const reader = await openZarrVolume(store, {
+  const reader = await openZarrVolumeReader(store, {
     field: 'grid',
     layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
   });

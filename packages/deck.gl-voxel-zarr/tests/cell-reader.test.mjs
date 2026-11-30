@@ -3,22 +3,19 @@ import { test } from 'node:test';
 import { WebMercatorViewport } from '@deck.gl/core';
 import { worldToLngLat } from '@math.gl/web-mercator';
 import { cellValue } from 'deck.gl-voxel';
-import {
-  discoverGeoZarrFields,
-  GeoZarrCollection,
-  selectOverviewLevel,
-} from '../dist/readers/geozarr-collection.js';
+import { selectOverviewLevelIndex } from '../dist/cells/selection.js';
+import { discoverMultiscaleFields, openZarrCellReader } from '../dist/index.js';
 
 globalThis.requestAnimationFrame ??= (fn) => setTimeout(() => fn(performance.now()), 0);
 globalThis.cancelAnimationFrame ??= clearTimeout;
 
 test('local screen error selects useful stored levels with hysteresis around transitions', () => {
-  assert.equal(selectOverviewLevel(5, 6), 0);
-  assert.equal(selectOverviewLevel(0.2, 6), 3);
-  assert.equal(selectOverviewLevel(0.01, 6), 5);
-  assert.equal(selectOverviewLevel(0.95, 6, 1), 1);
-  assert.equal(selectOverviewLevel(1.49, 6, 1), 1);
-  assert.equal(selectOverviewLevel(1.6, 6, 1), 0);
+  assert.equal(selectOverviewLevelIndex(5, 6), 0);
+  assert.equal(selectOverviewLevelIndex(0.2, 6), 3);
+  assert.equal(selectOverviewLevelIndex(0.01, 6), 5);
+  assert.equal(selectOverviewLevelIndex(0.95, 6, 1), 1);
+  assert.equal(selectOverviewLevelIndex(1.49, 6, 1), 1);
+  assert.equal(selectOverviewLevelIndex(1.6, 6, 1), 0);
 });
 
 function fixture(groundValues = {}, consolidated = true, prefix = '', names = ['alpha', 'beta']) {
@@ -140,7 +137,7 @@ function fixture(groundValues = {}, consolidated = true, prefix = '', names = ['
 async function settled(source) {
   for (let i = 0; i < 500; i++) {
     const s = source.getStats();
-    if (!s.active && !s.queued) {
+    if (!s.activeTileLoads && !s.pendingTileCount) {
       return;
     }
     await new Promise((r) => setTimeout(r, 10));
@@ -156,11 +153,11 @@ test(
       { length: 32 },
       (_, index) => `field-${String(31 - index).padStart(2, '0')}`,
     );
-    const f = fixture({}, true, '', names);
+    const fixtureData = fixture({}, true, '', names);
     const pending = new Map();
     let active = 0;
     let peak = 0;
-    const opening = GeoZarrCollection.open(
+    const opening = openZarrCellReader(
       {
         async get(path, options) {
           if (path.endsWith('/z/c/0')) {
@@ -169,10 +166,10 @@ test(
             await new Promise((resolve) => pending.set(path, resolve));
             active--;
           }
-          return f.store.get(path, options);
+          return fixtureData.store.get(path, options);
         },
       },
-      { fields: f.fields, bins: 10, valueRange: [0, 1] },
+      { fields: fixtureData.fields, binCount: 10, valueRange: [0, 1] },
     );
     await waitFor(() => pending.size === 27);
     assert.equal(active, 27);
@@ -204,12 +201,12 @@ test(
     for (const mode of ['failure', 'cancellation']) {
       await context.test(mode, async () => {
         const names = Array.from({ length: 32 }, (_, index) => `field-${index}`);
-        const f = fixture({}, true, '', names);
+        const fixtureData = fixture({}, true, '', names);
         const controller = new AbortController();
         const signals = [];
         let fail;
         const reason = new Error(mode);
-        const opening = GeoZarrCollection.open(
+        const opening = openZarrCellReader(
           {
             async get(path, options) {
               if (path.endsWith('/z/c/0')) {
@@ -221,10 +218,15 @@ test(
                   });
                 });
               }
-              return f.store.get(path, options);
+              return fixtureData.store.get(path, options);
             },
           },
-          { fields: f.fields, bins: 10, valueRange: [0, 1], signal: controller.signal },
+          {
+            fields: fixtureData.fields,
+            binCount: 10,
+            valueRange: [0, 1],
+            signal: controller.signal,
+          },
         );
         const rejected = assert.rejects(opening, (error) => error === reason);
         await waitFor(() => signals.length === 27);
@@ -252,12 +254,12 @@ async function waitFor(predicate) {
 }
 
 test('catalog discovery uses custom fetch and reads metadata without coordinate or payload chunks', async () => {
-  const f = fixture();
+  const fixtureData = fixture();
   const paths = [];
-  const fields = await discoverGeoZarrFields('https://fixture.test/', {
+  const fields = await discoverMultiscaleFields('https://fixture.test/', {
     fetch: (request) => {
       paths.push(new URL(request.url).pathname);
-      return f.fetch(request);
+      return fixtureData.fetch(request);
     },
   });
   assert.deepEqual(
@@ -266,7 +268,7 @@ test('catalog discovery uses custom fetch and reads metadata without coordinate 
   );
   assert.ok(fields.every((field) => field.attributes['proj:code'] === 'EPSG:3857'));
   assert.deepEqual(paths, ['/zarr.json']);
-  assert.equal(f.counts().reads, 0);
+  assert.equal(fixtureData.counts().reads, 0);
 });
 
 test('catalog discovery propagates caller cancellation to the custom fetch', async () => {
@@ -276,7 +278,7 @@ test('catalog discovery propagates caller cancellation to the custom fetch', asy
     notifyStarted = resolve;
   });
   let receivedSignal;
-  const discovering = discoverGeoZarrFields('https://fixture.test/', {
+  const discovering = discoverMultiscaleFields('https://fixture.test/', {
     signal: controller.signal,
     fetch: (request) => {
       receivedSignal = request.signal;
@@ -297,12 +299,12 @@ test('catalog discovery propagates caller cancellation to the custom fetch', asy
 });
 
 test('native overlap ownership and gaps are deterministic; return visits reuse retained tiles', async () => {
-  const f = fixture();
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: f.fields,
-    bins: 10,
+  const fixtureData = fixture();
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
-    fetch: f.fetch,
+    fetch: fixtureData.fetch,
     maxRequests: 2,
     maxMeshBytes: 1000,
   });
@@ -315,7 +317,7 @@ test('native overlap ownership and gaps are deterministic; return visits reuse r
       zoom: 15,
       pitch: 30,
     });
-    source.update(viewport, 20);
+    source.updateView(viewport, 20);
     await settled(source);
     const tiles = source.getTiles();
     assert.equal(tiles.length, 2);
@@ -326,30 +328,30 @@ test('native overlap ownership and gaps are deterministic; return visits reuse r
     assert.equal(cellValue(beta.mesh.grid, 0, 0, 0), Math.fround(0.8));
     assert.ok(Number.isNaN(cellValue(beta.mesh.grid, 1, 0, 0)));
     const geometryBefore = source.getTiles()[0].mesh;
-    source.update(viewport, 10);
+    source.updateView(viewport, 10);
     await settled(source);
     const { getCellMeshBounds } = await import('deck.gl-voxel');
     assert.deepEqual(source.getTiles()[0].bounds, getCellMeshBounds(source.getTiles()[0].mesh, 10));
     assert.equal(source.getTiles()[0].mesh, geometryBefore);
-    source.update(viewport, 20);
+    source.updateView(viewport, 20);
     await settled(source);
-    const before = f.counts().reads;
-    const prepared = source.getStats().prepared;
-    source.update(
+    const before = fixtureData.counts().reads;
+    const preparedMeshCount = source.getStats().preparedMeshCount;
+    source.updateView(
       new WebMercatorViewport({ width: 600, height: 500, longitude: 100, latitude: 20, zoom: 12 }),
       20,
     );
     assert.equal(source.getTiles().length, 0);
-    source.update(viewport, 20);
+    source.updateView(viewport, 20);
     await settled(source);
-    assert.equal(f.counts().reads, before);
+    assert.equal(fixtureData.counts().reads, before);
     assert.equal(
-      source.getStats().prepared,
-      prepared,
+      source.getStats().preparedMeshCount,
+      preparedMeshCount,
       'reuse the cached desired level even if its initial overview was evicted',
     );
-    assert.ok(source.getStats().cacheHits >= 2);
-    assert.ok(f.counts().maxActive <= 2);
+    assert.ok(source.getStats().meshCacheHits >= 2);
+    assert.ok(fixtureData.counts().maxActive <= 2);
     const debug = source.getDebugState();
     assert.ok(debug);
     assert.equal(debug.chunks.length, 2);
@@ -366,12 +368,12 @@ test('ground samplers capture loaded grids without reads and preserve physical z
   alpha[4] = 22;
   const beta = new Float32Array(16).fill(30);
   beta[3] = Number.NaN;
-  const f = fixture({ alpha, beta });
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: f.fields,
-    bins: 10,
+  const fixtureData = fixture({ alpha, beta });
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
-    fetch: f.fetch,
+    fetch: fixtureData.fetch,
   });
   const viewport = new WebMercatorViewport({
     width: 600,
@@ -383,10 +385,10 @@ test('ground samplers capture loaded grids without reads and preserve physical z
   });
   try {
     const beforeLoading = source.createGroundSampler();
-    const startupReads = f.counts().reads;
+    const startupReads = fixtureData.counts().reads;
     assert.equal(beforeLoading(0, 0), undefined);
-    assert.equal(f.counts().reads, startupReads);
-    source.update(viewport, 20);
+    assert.equal(fixtureData.counts().reads, startupReads);
+    source.updateView(viewport, 20);
     await settled(source);
     assert.deepEqual(
       source.getTiles().map((tile) => tile.field.path),
@@ -400,7 +402,7 @@ test('ground samplers capture loaded grids without reads and preserve physical z
         grid.origin[0] + (x + 0.5) * grid.spacing[0],
         grid.origin[1] + (y + 0.5) * grid.spacing[1],
       ]);
-    const reads = f.counts().reads;
+    const reads = fixtureData.counts().reads;
     assert.equal(sample(...position(0, 0)), 0);
     assert.equal(sample(...position(1, 0)), 11);
     assert.equal(sample(...position(0, 1)), 22);
@@ -408,26 +410,26 @@ test('ground samplers capture loaded grids without reads and preserve physical z
     assert.equal(sample(...position(3, 0)), undefined);
     assert.equal(sample(180, 0), undefined);
     assert.equal(beforeLoading(...position(0, 0)), undefined);
-    assert.equal(f.counts().reads, reads);
-    source.update(viewport, 20, new Set(['beta']));
+    assert.equal(fixtureData.counts().reads, reads);
+    source.updateView(viewport, 20, new Set(['beta']));
     await settled(source);
-    const changedReads = f.counts().reads;
+    const changedReads = fixtureData.counts().reads;
     assert.equal(source.createGroundSampler()(...position(0, 0)), 30);
     assert.equal(sample(...position(0, 0)), 0);
     assert.equal(sample(...position(1, 0)), 11);
-    assert.equal(f.counts().reads, changedReads);
+    assert.equal(fixtureData.counts().reads, changedReads);
   } finally {
     source.dispose();
   }
 });
 
 test('pausing cancels active reads and keeps view changes dormant until resume', async () => {
-  const f = fixture();
+  const fixtureData = fixture();
   let hold = false;
   const blocked = [];
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: f.fields,
-    bins: 10,
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
     fetch: async (request) => {
       request.signal.throwIfAborted();
@@ -439,7 +441,7 @@ test('pausing cancels active reads and keeps view changes dormant until resume',
           });
         });
       }
-      return f.fetch(request);
+      return fixtureData.fetch(request);
     },
   });
   const viewport = new WebMercatorViewport({
@@ -451,17 +453,17 @@ test('pausing cancels active reads and keeps view changes dormant until resume',
   });
   try {
     hold = true;
-    source.update(viewport, 20);
+    source.updateView(viewport, 20);
     for (let i = 0; i < 100 && blocked.length === 0; i++) {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
     assert.ok(blocked.length > 0, 'start real reads before pausing');
     source.setPaused(true);
     assert.ok(blocked.every((signal) => signal.aborted));
-    assert.equal(source.getStats().active, 0);
-    assert.equal(source.getStats().queued, 0);
+    assert.equal(source.getStats().activeTileLoads, 0);
+    assert.equal(source.getStats().pendingTileCount, 0);
     const started = blocked.length;
-    source.update(viewport, 20, new Set(['beta']));
+    source.updateView(viewport, 20, new Set(['beta']));
     await new Promise((resolve) => setTimeout(resolve, 250));
     assert.equal(blocked.length, started, 'no replacement reads or retries while paused');
     assert.deepEqual(source.getStats().errors, []);
@@ -474,7 +476,7 @@ test('pausing cancels active reads and keeps view changes dormant until resume',
     assert.ok(source.getTiles().every((tile) => tile.field.path === 'beta'));
     assert.deepEqual(source.getStats().errors, []);
     const tiles = source.getTiles();
-    const reads = f.counts().reads;
+    const reads = fixtureData.counts().reads;
     source.setPaused(true);
     assert.ok(
       source.getDebugState().chunks.every((chunk) => chunk.status === 'ready'),
@@ -483,28 +485,28 @@ test('pausing cancels active reads and keeps view changes dormant until resume',
     source.setPaused(false);
     await settled(source);
     assert.deepEqual(source.getTiles(), tiles, 'resuming retains prepared meshes');
-    assert.equal(f.counts().reads, reads, 'cached tiles do not download again');
+    assert.equal(fixtureData.counts().reads, reads, 'cached tiles do not download again');
   } finally {
     source.dispose();
   }
 });
 
 test('temporary failures retain the loaded overview and recover without camera movement', async () => {
-  const f = fixture();
+  const fixtureData = fixture();
   let remaining = 3;
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: [f.fields[0]],
-    bins: 10,
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: [fixtureData.fields[0]],
+    binCount: 10,
     valueRange: [0, 1],
     fetch: async (request) => {
       if (request.url.includes('/alpha/0/c/') && remaining-- > 0) {
         return new Response(null, { status: 503 });
       }
-      return f.fetch(request);
+      return fixtureData.fetch(request);
     },
   });
   try {
-    source.update(
+    source.updateView(
       new WebMercatorViewport({
         width: 600,
         height: 500,
@@ -519,9 +521,13 @@ test('temporary failures retain the loaded overview and recover without camera m
       await new Promise((r) => setTimeout(r, 10));
     }
     assert.equal(source.getStats().errors.length, 1);
-    assert.equal(source.getTiles()[0].level, 1, 'the useful overview survives failed refinement');
+    assert.equal(
+      source.getTiles()[0].levelIndex,
+      1,
+      'the useful overview survives failed refinement',
+    );
     await settled(source);
-    assert.equal(source.getTiles()[0].level, 0);
+    assert.equal(source.getTiles()[0].levelIndex, 0);
     assert.deepEqual(source.getStats().errors, []);
   } finally {
     source.dispose();
@@ -529,33 +535,33 @@ test('temporary failures retain the loaded overview and recover without camera m
 });
 
 test('adjacent levels have overlapping hysteresis rather than a shared toggle threshold', () => {
-  const finer = selectOverviewLevel(1.51, 6, 1);
+  const finer = selectOverviewLevelIndex(1.51, 6, 1);
   assert.equal(finer, 0);
-  assert.equal(selectOverviewLevel(1.48, 6, finer), 0);
-  const coarser = selectOverviewLevel(0.99, 6, 0);
+  assert.equal(selectOverviewLevelIndex(1.48, 6, finer), 0);
+  const coarser = selectOverviewLevelIndex(0.99, 6, 0);
   assert.equal(coarser, 1);
-  assert.equal(selectOverviewLevel(1.02, 6, coarser), 1);
+  assert.equal(selectOverviewLevelIndex(1.02, 6, coarser), 1);
 });
 
 test('resolution uses both horizontal cell edges when rotating a pitched view by 90 degrees', async () => {
-  const f = fixture();
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: [f.fields[0]],
-    bins: 10,
+  const fixtureData = fixture();
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: [fixtureData.fields[0]],
+    binCount: 10,
     valueRange: [0, 1],
-    fetch: f.fetch,
+    fetch: fixtureData.fetch,
   });
   try {
     const view = { width: 600, height: 500, longitude: 0, latitude: 0, zoom: 9, pitch: 80 };
-    source.update(new WebMercatorViewport({ ...view, bearing: 0 }), 20);
+    source.updateView(new WebMercatorViewport({ ...view, bearing: 0 }), 20);
     await settled(source);
-    const level = source.getTiles()[0].level;
-    assert.equal(level, 0);
-    source.update(new WebMercatorViewport({ ...view, bearing: 90 }), 20);
+    const levelIndex = source.getTiles()[0].levelIndex;
+    assert.equal(levelIndex, 0);
+    source.updateView(new WebMercatorViewport({ ...view, bearing: 90 }), 20);
     await settled(source);
     assert.equal(
-      source.getTiles()[0].level,
-      level,
+      source.getTiles()[0].levelIndex,
+      levelIndex,
       'A bearing change must not coarsen cells whose other horizontal edge remains clearly visible',
     );
   } finally {
@@ -564,15 +570,15 @@ test('resolution uses both horizontal cell edges when rotating a pitched view by
 });
 
 test('inspector reports clipped displayed envelopes without changing cached source tiles', async () => {
-  const f = fixture();
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: f.fields,
-    bins: 10,
+  const fixtureData = fixture();
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
-    fetch: f.fetch,
+    fetch: fixtureData.fetch,
   });
   try {
-    source.update(
+    source.updateView(
       new WebMercatorViewport({ width: 600, height: 500, longitude: 0, latitude: 0, zoom: 15 }),
       20,
     );
@@ -591,7 +597,7 @@ test('inspector reports clipped displayed envelopes without changing cached sour
       y0 + (height * 3) / 4,
       3,
     ];
-    const reads = f.counts().reads;
+    const reads = fixtureData.counts().reads;
     const before = source.getDebugState();
     const state = source.getDebugState(bounds);
     assert.ok(before && state);
@@ -614,23 +620,23 @@ test('inspector reports clipped displayed envelopes without changing cached sour
     );
     assert.deepEqual(source.getDebugState(), before);
     assert.deepEqual(source.getTiles(), tiles);
-    assert.equal(f.counts().reads, reads);
+    assert.equal(fixtureData.counts().reads, reads);
   } finally {
     source.dispose();
   }
 });
 
 test('inspector clips displayed contributions while in-flight refinement keeps requested world bounds', async () => {
-  const f = fixture();
+  const fixtureData = fixture();
   const requests = [];
   let heldFiner = 0;
   let releaseFiner = () => {};
   const finerGate = new Promise((resolve) => {
     releaseFiner = resolve;
   });
-  const source = await GeoZarrCollection.open('https://fixture.test/', {
-    fields: [f.fields[0]],
-    bins: 10,
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: [fixtureData.fields[0]],
+    binCount: 10,
     valueRange: [0, 1],
     fetch: async (request) => {
       const path = new URL(request.url).pathname;
@@ -647,7 +653,7 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
           });
         });
       }
-      return f.fetch(request);
+      return fixtureData.fetch(request);
     },
   });
   const worldBounds = (state, chunk) => {
@@ -661,7 +667,7 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
     ];
   };
   try {
-    source.update(
+    source.updateView(
       new WebMercatorViewport({ width: 600, height: 500, longitude: 0, latitude: 0, zoom: 15 }),
       20,
     );
@@ -675,7 +681,7 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
     );
     const tiles = source.getTiles();
     assert.equal(tiles.length, 1);
-    assert.equal(tiles[0].level, 1);
+    assert.equal(tiles[0].levelIndex, 1);
     const grid = tiles[0].mesh.grid;
     const x0 = Math.min(grid.origin[0], grid.origin[0] + grid.spacing[0] * grid.dimensions[0]);
     const y0 = Math.min(grid.origin[1], grid.origin[1] + grid.spacing[1] * grid.dimensions[1]);
@@ -691,7 +697,7 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
     ];
     const stats = source.getStats();
     const beforeRequests = [...requests];
-    const beforeCounts = f.counts();
+    const beforeCounts = fixtureData.counts();
     const before = source.getDebugState();
     const clipped = source.getDebugState(clip);
     assert.ok(before && clipped);
@@ -731,11 +737,11 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
     assert.deepEqual(source.getStats(), stats);
     assert.deepEqual(source.getTiles(), tiles);
     assert.deepEqual(requests, beforeRequests);
-    assert.deepEqual(f.counts(), beforeCounts);
+    assert.deepEqual(fixtureData.counts(), beforeCounts);
     assert.deepEqual(source.getDebugState(), before);
     releaseFiner();
     await settled(source);
-    assert.equal(source.getTiles()[0].level, 0);
+    assert.equal(source.getTiles()[0].levelIndex, 0);
   } finally {
     releaseFiner();
     source.dispose();
@@ -746,63 +752,68 @@ test('opened stores read explicit fields and exact selectors without a consolida
   context.mock.method(globalThis, 'fetch', () => {
     throw new Error('Unexpected HTTP request');
   });
-  const f = fixture({}, false);
+  const fixtureData = fixture({}, false);
   for (const selection of [
-    { fields: [f.fields[0]] },
+    { fields: [fixtureData.fields[0]] },
     { field: 'alpha', verticalCoordinates: 'z', groundElevation: 'ground', validity: 'validity' },
   ]) {
-    const collection = await GeoZarrCollection.open(f.store, {
+    const reader = await openZarrCellReader(fixtureData.store, {
       ...selection,
-      bins: 10,
+      binCount: 10,
       valueRange: [0, 1],
     });
     try {
-      collection.update(
+      reader.updateView(
         new WebMercatorViewport({ width: 600, height: 500, longitude: 0, latitude: 0, zoom: 15 }),
         20,
       );
-      await settled(collection);
-      assert.equal(collection.getTiles().length, 1);
-      assert.equal(collection.getTiles()[0].field.path, 'alpha');
-      assert.equal(cellValue(collection.getTiles()[0].mesh.grid, 1, 0, 0), Math.fround(0.2));
-      assert.equal(f.counts().reads, 0);
+      await settled(reader);
+      assert.equal(reader.getTiles().length, 1);
+      assert.equal(reader.getTiles()[0].field.path, 'alpha');
+      assert.equal(cellValue(reader.getTiles()[0].mesh.grid, 1, 0, 0), Math.fround(0.2));
+      assert.equal(fixtureData.counts().reads, 0);
     } finally {
-      collection.dispose();
+      reader.dispose();
     }
   }
-  await assert.rejects(discoverGeoZarrFields(f.store), /discovery requires consolidated/);
+  await assert.rejects(
+    discoverMultiscaleFields(fixtureData.store),
+    /discovery requires consolidated/,
+  );
 });
 
 test('a field prefix expands catalog entries while an exact selector keeps one field', async () => {
-  const f = fixture({}, true, 'surveys');
+  const fixtureData = fixture({}, true, 'surveys');
   for (const [field, expected] of [
     ['surveys', ['surveys/alpha', 'surveys/beta']],
     ['surveys/alpha', ['surveys/alpha']],
   ]) {
-    const collection = await GeoZarrCollection.open(f.store, {
+    const reader = await openZarrCellReader(fixtureData.store, {
       field,
       verticalCoordinates: 'z',
       groundElevation: 'ground',
       validity: 'validity',
-      bins: 10,
+      binCount: 10,
       valueRange: [0, 1],
     });
     assert.deepEqual(
-      collection.fields.map((item) => item.path),
+      reader.fields.map((item) => item.path),
       expected,
     );
-    collection.dispose();
+    reader.dispose();
   }
 });
 
-test('nonconsolidated collection fields adapt start-index shards without an HTTP backend', async (context) => {
+test('nonconsolidated collection fields read start-index shards without an HTTP backend', async (context) => {
   context.mock.method(globalThis, 'fetch', () => {
     throw new Error('Unexpected HTTP request');
   });
-  const f = fixture({}, false);
+  const fixtureData = fixture({}, false);
   const path = '/alpha/0';
-  const metadata = JSON.parse(new TextDecoder().decode(await f.store.get(`${path}/zarr.json`)));
-  const payload = await f.store.get(`${path}/c/0/0/0`);
+  const metadata = JSON.parse(
+    new TextDecoder().decode(await fixtureData.store.get(`${path}/zarr.json`)),
+  );
+  const payload = await fixtureData.store.get(`${path}/c/0/0/0`);
   const bytes = { name: 'bytes', configuration: { endian: 'little' } };
   metadata.codecs = [
     {
@@ -824,7 +835,7 @@ test('nonconsolidated collection fields adapt start-index shards without an HTTP
   const ranges = [];
   const store = {
     get: (key, options) =>
-      key === `${path}/zarr.json` ? Promise.resolve(encoded) : f.store.get(key, options),
+      key === `${path}/zarr.json` ? Promise.resolve(encoded) : fixtureData.store.get(key, options),
     getRange: async (key, range, options) => {
       options?.signal?.throwIfAborted();
       assert.equal(key, `${path}/c/0/0/0`);
@@ -833,19 +844,19 @@ test('nonconsolidated collection fields adapt start-index shards without an HTTP
       return shard.slice(range.offset, range.offset + range.length);
     },
   };
-  const collection = await GeoZarrCollection.open(store, {
-    fields: [f.fields[0]],
-    bins: 10,
+  const reader = await openZarrCellReader(store, {
+    fields: [fixtureData.fields[0]],
+    binCount: 10,
     valueRange: [0, 1],
   });
   try {
-    collection.update(
+    reader.updateView(
       new WebMercatorViewport({ width: 600, height: 500, longitude: 0, latitude: 0, zoom: 15 }),
       20,
     );
-    await settled(collection);
-    const tile = collection.getTiles()[0];
-    assert.equal(tile.level, 0);
+    await settled(reader);
+    const tile = reader.getTiles()[0];
+    assert.equal(tile.levelIndex, 0);
     assert.equal(cellValue(tile.mesh.grid, 1, 0, 0), Math.fround(0.2));
     assert.ok(Number.isNaN(cellValue(tile.mesh.grid, 0, 0, 0)));
     assert.deepEqual(ranges, [
@@ -853,15 +864,15 @@ test('nonconsolidated collection fields adapt start-index shards without an HTTP
       { offset: 16, length: payload.length },
     ]);
   } finally {
-    collection.dispose();
+    reader.dispose();
   }
 });
 
 test('mesh budget status follows retained bytes after clearing fields and disposing', async () => {
-  const f = fixture();
-  const collection = await GeoZarrCollection.open(f.store, {
-    fields: f.fields,
-    bins: 10,
+  const fixtureData = fixture();
+  const reader = await openZarrCellReader(fixtureData.store, {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
     maxMeshBytes: 1,
   });
@@ -873,44 +884,44 @@ test('mesh budget status follows retained bytes after clearing fields and dispos
     zoom: 15,
   });
   try {
-    collection.update(viewport, 20);
-    await settled(collection);
-    assert.ok(collection.getStats().meshBytes > 1);
-    assert.equal(collection.getStats().budgetLimited, true);
-    collection.update(viewport, 20, new Set());
-    assert.equal(collection.getStats().meshBytes, 0);
-    assert.equal(collection.getStats().budgetLimited, false);
-    collection.update(viewport, 20, new Set(f.fields.map((field) => field.path)));
-    await settled(collection);
-    assert.ok(collection.getStats().meshBytes > 1);
-    assert.equal(collection.getStats().budgetLimited, true);
-    collection.dispose();
-    assert.equal(collection.getStats().meshBytes, 0);
-    assert.equal(collection.getStats().budgetLimited, false);
+    reader.updateView(viewport, 20);
+    await settled(reader);
+    assert.ok(reader.getStats().meshBytes > 1);
+    assert.equal(reader.getStats().meshBudgetExceeded, true);
+    reader.updateView(viewport, 20, new Set());
+    assert.equal(reader.getStats().meshBytes, 0);
+    assert.equal(reader.getStats().meshBudgetExceeded, false);
+    reader.updateView(viewport, 20, new Set(fixtureData.fields.map((field) => field.path)));
+    await settled(reader);
+    assert.ok(reader.getStats().meshBytes > 1);
+    assert.equal(reader.getStats().meshBudgetExceeded, true);
+    reader.dispose();
+    assert.equal(reader.getStats().meshBytes, 0);
+    assert.equal(reader.getStats().meshBudgetExceeded, false);
   } finally {
-    collection.dispose();
+    reader.dispose();
   }
 });
 
 test('leaving an over-budget pinned view evicts meshes without another tile load', async () => {
-  const f = fixture();
+  const fixtureData = fixture();
   let chunkReads = 0;
   const store = {
     get(path, options) {
       if (path.includes('/c/')) {
         chunkReads++;
       }
-      return f.store.get(path, options);
+      return fixtureData.store.get(path, options);
     },
   };
-  const collection = await GeoZarrCollection.open(store, {
-    fields: f.fields,
-    bins: 10,
+  const reader = await openZarrCellReader(store, {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
     maxMeshBytes: 1,
   });
   try {
-    collection.update(
+    reader.updateView(
       new WebMercatorViewport({
         width: 600,
         height: 500,
@@ -920,13 +931,13 @@ test('leaving an over-budget pinned view evicts meshes without another tile load
       }),
       20,
     );
-    await settled(collection);
-    assert.equal(collection.getTiles().length, 2, 'visible tiles stay pinned above the budget');
-    assert.ok(collection.getStats().meshBytes > 1);
-    assert.equal(collection.getStats().budgetLimited, true);
+    await settled(reader);
+    assert.equal(reader.getTiles().length, 2, 'visible tiles stay pinned above the budget');
+    assert.ok(reader.getStats().meshBytes > 1);
+    assert.equal(reader.getStats().meshBudgetExceeded, true);
     const readsBeforePan = chunkReads;
     assert.ok(readsBeforePan > 0);
-    collection.update(
+    reader.updateView(
       new WebMercatorViewport({
         width: 600,
         height: 500,
@@ -936,29 +947,29 @@ test('leaving an over-budget pinned view evicts meshes without another tile load
       }),
       20,
     );
-    assert.equal(collection.getTiles().length, 0);
-    assert.equal(collection.getStats().meshBytes, 0);
-    assert.equal(collection.getStats().budgetLimited, false);
+    assert.equal(reader.getTiles().length, 0);
+    assert.equal(reader.getStats().meshBytes, 0);
+    assert.equal(reader.getStats().meshBudgetExceeded, false);
     assert.equal(chunkReads, readsBeforePan, 'navigation evicts without a fresh load');
   } finally {
-    collection.dispose();
+    reader.dispose();
   }
 });
 
 test('scalar refinement shares native coverage until field ownership changes', async () => {
-  const f = fixture(),
+  const fixtureData = fixture(),
     coverageReads = [];
   const store = {
     get(path, options) {
       if (/\/(validity|ground)\/c\//.test(path)) {
         coverageReads.push(path);
       }
-      return f.store.get(path, options);
+      return fixtureData.store.get(path, options);
     },
   };
-  const collection = await GeoZarrCollection.open(store, {
-    fields: f.fields,
-    bins: 10,
+  const reader = await openZarrCellReader(store, {
+    fields: fixtureData.fields,
+    binCount: 10,
     valueRange: [0, 1],
     maxCacheBytes: 0,
   });
@@ -981,18 +992,18 @@ test('scalar refinement shares native coverage until field ownership changes', a
     return [...buffers].reduce((bytes, buffer) => bytes + buffer.byteLength, 0);
   };
   try {
-    collection.update(viewport(8), 20);
-    await settled(collection);
-    const coarse = collection.getTiles();
+    reader.updateView(viewport(8), 20);
+    await settled(reader);
+    const coarse = reader.getTiles();
     assert.equal(coarse.length, 2);
-    assert.ok(coarse.every((tile) => tile.level === 1));
+    assert.ok(coarse.every((tile) => tile.levelIndex === 1));
     const initialReads = coverageReads.length;
     assert.ok(initialReads > 0);
-    collection.update(viewport(15), 20);
-    await settled(collection);
-    const fine = collection.getTiles();
+    reader.updateView(viewport(15), 20);
+    await settled(reader);
+    const fine = reader.getTiles();
     assert.equal(fine.length, 2);
-    assert.ok(fine.every((tile) => tile.level === 0));
+    assert.ok(fine.every((tile) => tile.levelIndex === 0));
     assert.equal(coverageReads.length, initialReads, 'refinement reads only finer scalars');
     for (const tile of fine) {
       const previous = coarse.find((entry) => entry.id === tile.id);
@@ -1000,13 +1011,12 @@ test('scalar refinement shares native coverage until field ownership changes', a
       assert.equal(tile.mesh.grid.validity, previous.mesh.grid.validity);
       assert.equal(tile.mesh.grid.ground, previous.mesh.grid.ground);
       assert.equal(tile.mesh.grid.elevationScales, previous.mesh.grid.elevationScales);
-      assert.equal(tile.mesh.grid.validityBits, true);
+      assert.equal(tile.mesh.grid.validityIsBitPacked, true);
     }
     const retained = [...coarse, ...fine];
-    assert.equal(collection.getStats().meshBytes, retainedBytes(retained));
+    assert.equal(reader.getStats().meshBytes, retainedBytes(retained));
     assert.ok(
-      collection.getStats().meshBytes <
-        retained.reduce((bytes, tile) => bytes + tile.mesh.bytes, 0),
+      reader.getStats().meshBytes < retained.reduce((bytes, tile) => bytes + tile.mesh.bytes, 0),
       'shared coverage contributes once to the cache budget',
     );
     const alpha = fine.find((tile) => tile.field.path === 'alpha'),
@@ -1016,24 +1026,24 @@ test('scalar refinement shares native coverage until field ownership changes', a
     assert.equal(cellValue(alpha.mesh.grid, 1, 0, 0), Math.fround(0.2));
     assert.equal(cellValue(beta.mesh.grid, 0, 0, 0), Math.fround(0.8));
     assert.ok(Number.isNaN(cellValue(beta.mesh.grid, 1, 0, 0)));
-    collection.update(viewport(8), 20, new Set(['beta']));
-    await settled(collection);
-    const [selected] = collection.getTiles();
+    reader.updateView(viewport(8), 20, new Set(['beta']));
+    await settled(reader);
+    const [selected] = reader.getTiles();
     assert.ok(selected);
     assert.equal(selected.field.path, 'beta');
     assert.ok(coverageReads.length > initialReads);
     assert.notEqual(selected.mesh.grid.validity, beta.mesh.grid.validity);
     assert.equal(cellValue(selected.mesh.grid, 1, 0, 0), Math.fround(0.6));
-    assert.equal(collection.getStats().meshBytes, retainedBytes([selected]));
-    collection.update(viewport(15), 20, new Set(['beta']));
-    await settled(collection);
-    const [selectedFine] = collection.getTiles();
+    assert.equal(reader.getStats().meshBytes, retainedBytes([selected]));
+    reader.updateView(viewport(15), 20, new Set(['beta']));
+    await settled(reader);
+    const [selectedFine] = reader.getTiles();
     assert.ok(selectedFine);
     assert.equal(cellValue(selectedFine.mesh.grid, 1, 0, 0), Math.fround(0.8));
-    assert.equal(collection.getStats().meshBytes, retainedBytes([selected, selectedFine]));
-    collection.dispose();
-    assert.equal(collection.getStats().meshBytes, 0);
+    assert.equal(reader.getStats().meshBytes, retainedBytes([selected, selectedFine]));
+    reader.dispose();
+    assert.equal(reader.getStats().meshBytes, 0);
   } finally {
-    collection.dispose();
+    reader.dispose();
   }
 });

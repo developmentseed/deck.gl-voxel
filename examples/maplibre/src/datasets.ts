@@ -106,7 +106,7 @@ export const datasets: Record<DatasetId, Dataset> = {
     volumeSource: HELENE_URL,
     sourceOptions: {
       field: 'fraction_of_cloud_cover',
-      level: '2',
+      levelPath: '2',
       verticalDimension: 'height',
       verticalCoordinates: 'height',
     },

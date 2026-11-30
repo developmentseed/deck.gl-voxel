@@ -6,23 +6,32 @@ import {
   type VoxelData,
   VoxelLayer,
 } from 'deck.gl-voxel';
-import { FrameCache } from '../cache/frame-cache.js';
 import { BACKGROUND_PRIORITY } from '../cache/request-priority.js';
-import { DEFAULT_MAX_CELLS } from '../readers/volume-limits.js';
-import type { ZarrViewOptions } from '../readers/volume-view-reader.js';
-import { openZarrVolume, type ZarrVolume, type ZarrVolumeOptions } from '../readers/zarr-volume.js';
-import type { ZarrStoreInput } from '../storage/zarr-store.js';
-import type { ZarrFetch, ZarrLoadOptions, ZarrSourceContext } from '../types.js';
-import { equalOptions } from './prop-comparison.js';
-import { createZarrTransport, fetchZarrRequest } from './request.js';
+import { equalOptions } from '../deck/prop-comparison.js';
+import {
+  createZarrTransport,
+  fetchZarrRequest,
+  type ZarrFetch,
+  type ZarrLoadOptions,
+} from '../deck/zarr-request.js';
+import type { ZarrStoreInput } from '../zarr/store.js';
+import { FrameCache } from './frame-cache.js';
+import { DEFAULT_MAX_CELLS } from './limits.js';
+import { openZarrVolumeReader } from './open.js';
+import type {
+  VolumeReader,
+  VolumeReaderLimits,
+  VolumeViewOptions,
+  ZarrVolumeReaderOptions,
+} from './types.js';
 
-/** Options for {@link openZarrVolume}; the layer owns cancellation of metadata and frame reads. */
+/** Options for {@link openZarrVolumeReader}. The layer owns cancellation of metadata and frame reads. */
 export type ZarrVolumeSourceOptions = Omit<
-  ZarrVolumeOptions,
+  ZarrVolumeReaderOptions,
   'signal' | 'fetch' | 'maxCacheBytes' | 'maxRequests'
 >;
 
-/** Render settings for a URL-backed volume. Equivalent sourceOptions preserve the opened reader. */
+/** Render settings for a volume input. Equivalent sourceOptions preserve the opened reader. */
 export type VolumeLoadingLayerProps = Omit<
   RaymarchVoxelLayerProps,
   'volume' | 'fetch' | 'loadOptions'
@@ -33,9 +42,12 @@ export type VolumeLoadingLayerProps = Omit<
    */
   source:
     | ZarrStoreInput
-    | ((signal: AbortSignal, context: ZarrSourceContext) => Promise<ZarrStoreInput | ZarrVolume>);
+    | ((
+        signal: AbortSignal,
+        context: VolumeReaderLimits,
+      ) => Promise<ZarrStoreInput | VolumeReader>);
   /**
-   * URL-source selection passed to {@link openZarrVolume}, defaulting to the root field
+   * URL-source selection passed to {@link openZarrVolumeReader}, defaulting to the root field
    * Custom openers receive only its maxCells fallback through their context
    */
   sourceOptions?: ZarrVolumeSourceOptions;
@@ -48,7 +60,7 @@ export type VolumeLoadingLayerProps = Omit<
   maxCells?: number;
   /** URL-source request hook. Return a raw Response and preserve context.request when rewriting URLs. Custom source openers own their transport. */
   fetch?: ZarrFetch;
-  /** URL-source HTTP settings; supports core.fetch and the legacy fetch alias. Supply a new object when settings change. */
+  /** URL-source HTTP settings. Supports core.fetch and the legacy fetch alias. Supply a new object when settings change. */
   loadOptions?: ZarrLoadOptions;
   /**
    * Zero-based time index. Use zero for a field with no time axis.
@@ -70,7 +82,7 @@ export type VolumeLoadingLayerProps = Omit<
    */
   maxCacheBytes?: number;
   /**
-   * Timeout in milliseconds for opening or reading a frame; zero disables the timeout.
+   * Timeout in milliseconds for opening or reading a frame. Zero disables the timeout.
    * @default 0
    */
   requestTimeout?: number;
@@ -92,8 +104,8 @@ export type VolumeLoadingLayerProps = Omit<
    * The reader may cache this grid, so treat its values as read-only
    */
   onVolumeProgress?: (volume: VoxelData) => void;
-  /** Reports metadata readiness; the layer retains ownership of pending reads. */
-  onSourceLoad?: (reader: ZarrVolume) => void;
+  /** Reports metadata readiness. The layer retains ownership of pending reads. */
+  onSourceLoad?: (reader: VolumeReader) => void;
   /**
    * Receives a completed view or frame
    * Camera changes can call this again for the same frame
@@ -140,10 +152,10 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
     loading: boolean;
     buffering: boolean;
     lifecycle: {
-      reader: Promise<FrameCache> | undefined;
-      volumeReader: ZarrVolume | undefined;
+      frameCachePromise: Promise<FrameCache> | undefined;
+      reader: VolumeReader | undefined;
       timer: ReturnType<typeof setTimeout> | undefined;
-      cache: FrameCache | undefined;
+      frameCache: FrameCache | undefined;
       opening: AbortController | undefined;
       reading: AbortController | undefined;
       preloading: AbortController | undefined;
@@ -162,10 +174,10 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
       loading: false,
       buffering: false,
       lifecycle: {
+        frameCachePromise: undefined,
         reader: undefined,
-        volumeReader: undefined,
         timer: undefined,
-        cache: undefined,
+        frameCache: undefined,
         opening: undefined,
         reading: undefined,
         preloading: undefined,
@@ -191,7 +203,7 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
   override updateState({ props, oldProps, changeFlags }: UpdateParameters<this>): void {
     const lifecycle = this.state.lifecycle;
     const sourceChanged =
-      !lifecycle.reader ||
+      !lifecycle.frameCachePromise ||
       props.source !== oldProps.source ||
       !equalOptions(props.sourceOptions, oldProps.sourceOptions) ||
       props.fetch !== oldProps.fetch ||
@@ -204,15 +216,15 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
     if (sourceChanged) {
       clearTimeout(lifecycle.timer);
       lifecycle.timer = undefined;
-      lifecycle.volumeReader?.dispose?.();
-      lifecycle.volumeReader = undefined;
+      lifecycle.reader?.dispose?.();
+      lifecycle.reader = undefined;
       lifecycle.opening?.abort();
       lifecycle.reading?.abort();
       this.cancelPreload();
-      lifecycle.cache = undefined;
+      lifecycle.frameCache = undefined;
       const request = new AbortController();
       lifecycle.opening = request;
-      lifecycle.reader = Promise.resolve()
+      lifecycle.frameCachePromise = Promise.resolve()
         .then(async () => {
           request.signal.throwIfAborted();
           const maxCells = props.maxCells ?? props.sourceOptions?.maxCells ?? DEFAULT_MAX_CELLS;
@@ -246,7 +258,7 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
           }
           const reader = isVolumeReader(input)
             ? input
-            : await openZarrVolume(input, {
+            : await openZarrVolumeReader(input, {
                 field: '.',
                 ...props.sourceOptions,
                 signal,
@@ -274,15 +286,15 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
             reader.dispose?.();
           }
           request.signal.throwIfAborted();
-          lifecycle.volumeReader = reader;
+          lifecycle.reader = reader;
           this.current.props.onSourceLoad?.(reader);
-          const cache = new FrameCache(
+          const frameCache = new FrameCache(
             reader,
             props.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES,
             props.maxRequests ?? 6,
           );
-          lifecycle.cache = cache;
-          return cache;
+          lifecycle.frameCache = frameCache;
+          return frameCache;
         });
     }
 
@@ -291,8 +303,8 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
       lifecycle.timer = undefined;
       void this.readFrame();
     } else if (
-      lifecycle.volumeReader?.readView &&
-      lifecycle.volumeReader.geometry &&
+      lifecycle.reader?.readView &&
+      lifecycle.reader.geometry &&
       (changeFlags?.viewportChanged ||
         props.modelMatrix !== oldProps.modelMatrix ||
         props.coordinateSystem !== oldProps.coordinateSystem ||
@@ -308,8 +320,8 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
       }, props.debounceTime ?? 80);
     } else if (props.preload !== oldProps.preload) {
       if (props.preload) {
-        if (lifecycle.cache) {
-          this.startPreload(lifecycle.cache);
+        if (lifecycle.frameCache) {
+          this.startPreload(lifecycle.frameCache);
         }
       } else {
         this.cancelPreload();
@@ -317,14 +329,14 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
     }
   }
 
-  /** HTTP settings for URL-source requests; custom openers configure their own transport. */
+  /** HTTP settings for URL-source requests. Custom openers configure their own transport. */
   override getLoadOptions(): ZarrLoadOptions {
     return this.props.loadOptions ?? {};
   }
 
-  private viewOptions(signal: AbortSignal): ZarrViewOptions | undefined {
+  private viewOptions(signal: AbortSignal): VolumeViewOptions | undefined {
     const current = this.current;
-    const reader = current.state.lifecycle.volumeReader;
+    const reader = current.state.lifecycle.reader;
     const viewport = current.context?.viewport;
     if (!reader?.readView || !reader.geometry || !viewport) {
       return undefined;
@@ -362,39 +374,39 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
     this.setActivity('buffering', false);
   }
 
-  private startPreload(cache: FrameCache): void {
+  private startPreload(frameCache: FrameCache): void {
     const lifecycle = this.state.lifecycle;
-    if (!this.props.preload || lifecycle.preloading || cache.frameCount < 2) {
+    if (!this.props.preload || lifecycle.preloading || frameCache.frameCount < 2) {
       return;
     }
     const request = new AbortController();
     const start = this.props.frameIndex ?? 0;
-    const count = Math.min(2, cache.frameCount - 1);
-    const reader = lifecycle.volumeReader;
-    const view = this.viewOptions(request.signal);
-    if (!view && cache.isComplete) {
+    const count = Math.min(2, frameCache.frameCount - 1);
+    const reader = lifecycle.reader;
+    const viewOptions = this.viewOptions(request.signal);
+    if (!viewOptions && frameCache.isComplete) {
       return;
     }
     lifecycle.preloading = request;
     this.setActivity(
       'buffering',
-      Boolean(view) ||
+      Boolean(viewOptions) ||
         Array.from({ length: count }, (_, offset) =>
-          cache.has((start + offset + 1) % cache.frameCount),
+          frameCache.has((start + offset + 1) % frameCache.frameCount),
         ).includes(false),
     );
     void (async () => {
       try {
-        for (let offset = 1; offset <= (view ? count : cache.frameCount); offset++) {
+        for (let offset = 1; offset <= (viewOptions ? count : frameCache.frameCount); offset++) {
           const signal = this.requestSignal(request);
-          if (view && reader?.readView) {
-            await reader.readView((start + offset) % cache.frameCount, {
-              ...view,
+          if (viewOptions && reader?.readView) {
+            await reader.readView((start + offset) % frameCache.frameCount, {
+              ...viewOptions,
               signal,
               priority: BACKGROUND_PRIORITY,
             });
           } else {
-            await cache.read((start + offset) % cache.frameCount, signal);
+            await frameCache.read((start + offset) % frameCache.frameCount, signal);
           }
           signal.throwIfAborted();
           if (offset === count) {
@@ -423,22 +435,22 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
     lifecycle.reading?.abort();
     const request = new AbortController();
     lifecycle.reading = request;
-    const index = this.props.frameIndex ?? 0;
+    const frameIndex = this.props.frameIndex ?? 0;
     this.setActivity('loading', true);
 
     try {
-      const cache = await lifecycle.reader;
+      const frameCache = await lifecycle.frameCachePromise;
       request.signal.throwIfAborted();
-      if (!cache) {
+      if (!frameCache) {
         return;
       }
       const signal = this.requestSignal(request);
-      const reader = lifecycle.volumeReader;
-      const view = this.viewOptions(signal);
+      const reader = lifecycle.reader;
+      const viewOptions = this.viewOptions(signal);
       const volume =
-        view && reader?.readView
-          ? await reader.readView(index, {
-              ...view,
+        viewOptions && reader?.readView
+          ? await reader.readView(frameIndex, {
+              ...viewOptions,
               onProgress: (partial) => {
                 if (!signal.aborted) {
                   const current = this.current;
@@ -447,13 +459,13 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
                 }
               },
             })
-          : await cache.read(index, signal);
+          : await frameCache.read(frameIndex, signal);
       signal.throwIfAborted();
       request.signal.throwIfAborted();
       const current = this.current;
       current.setState({ volume, completeVolume: volume });
       current.props.onVolumeLoad?.(volume);
-      current.startPreload(cache);
+      current.startPreload(frameCache);
     } catch (error: unknown) {
       if (!request.signal.aborted) {
         this.current.setState({ volume: this.current.state.completeVolume });
@@ -497,19 +509,19 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
   override finalizeState(): void {
     clearTimeout(this.state.lifecycle.timer);
     this.state.lifecycle.timer = undefined;
-    this.state.lifecycle.volumeReader?.dispose?.();
-    this.state.lifecycle.volumeReader = undefined;
+    this.state.lifecycle.reader?.dispose?.();
+    this.state.lifecycle.reader = undefined;
     this.state.lifecycle.opening?.abort();
     this.state.lifecycle.preloading?.abort();
     this.state.lifecycle.preloading = undefined;
     this.state.lifecycle.reading?.abort();
     this.state.lifecycle.reading = undefined;
-    this.state.lifecycle.cache = undefined;
-    this.state.lifecycle.reader = undefined;
+    this.state.lifecycle.frameCache = undefined;
+    this.state.lifecycle.frameCachePromise = undefined;
   }
 }
 
 /** Distinguishes a custom frame reader from a URL or a byte-addressable Zarr store. */
-function isVolumeReader(input: ZarrStoreInput | ZarrVolume): input is ZarrVolume {
+function isVolumeReader(input: ZarrStoreInput | VolumeReader): input is VolumeReader {
   return typeof input === 'object' && 'readFrame' in input;
 }

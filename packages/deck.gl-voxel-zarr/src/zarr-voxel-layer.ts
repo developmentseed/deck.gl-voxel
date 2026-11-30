@@ -1,30 +1,21 @@
 import { CompositeLayer } from '@deck.gl/core';
-import {
-  CollectionLoadingLayer,
-  type CollectionLoadingLayerProps,
-} from './loading/collection-loading-layer.js';
-import { equalFieldSelection, equalOptions } from './loading/prop-comparison.js';
-import { fetchZarrRequest } from './loading/request.js';
-import {
-  VolumeLoadingLayer,
-  type VolumeLoadingLayerProps,
-} from './loading/volume-loading-layer.js';
-import type { ZarrLoadOptions } from './types.js';
+import { CellLoadingLayer, type CellLoadingLayerProps } from './cells/layer.js';
+import { equalFieldSelection, equalOptions } from './deck/prop-comparison.js';
+import { fetchZarrRequest, type ZarrLoadOptions } from './deck/zarr-request.js';
+import { VolumeLoadingLayer, type VolumeLoadingLayerProps } from './volume/layer.js';
 
-export type {
-  ZarrCollectionSource,
-  ZarrCollectionSourceOptions,
-} from './loading/collection-loading-layer.js';
-export type { ZarrVolumeSourceOptions } from './loading/volume-loading-layer.js';
-export type { ZarrFetch, ZarrFetchContext, ZarrLoadOptions, ZarrSourceContext } from './types.js';
+export type { ZarrCellSourceInput, ZarrCellSourceOptions } from './cells/layer.js';
+export type { ZarrFetch, ZarrFetchContext, ZarrLoadOptions } from './deck/zarr-request.js';
+export type { ZarrVolumeSourceOptions } from './volume/layer.js';
+export type { VolumeReaderLimits } from './volume/types.js';
 
 /** Loads a dense field for ray marching or a sparse collection for stock cuboids. */
-export type ZarrVoxelLayerProps = VolumeLoadingLayerProps | CollectionLoadingLayerProps;
+export type ZarrVoxelLayerProps = VolumeLoadingLayerProps | CellLoadingLayerProps;
 
 /**
  * Loads Zarr data and draws it with the selected VoxelLayer backend.
  * Pass a URL, an opened readable store, or a cancellable store opener.
- * GeoZarr describes field geometry; storage backends such as Icechunk provide bytes.
+ * GeoZarr describes field geometry. Storage backends such as Icechunk provide bytes.
  * The layer owns its readers and cancellation. Callbacks borrow readers for diagnostics only.
  * Reuse the layer ID to keep caches, and pass a complete new layer to change render modes.
  */
@@ -51,10 +42,10 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     return this.props.loadOptions ?? {};
   }
 
-  override renderLayers(): CollectionLoadingLayer | VolumeLoadingLayer {
+  override renderLayers(): CellLoadingLayer | VolumeLoadingLayer {
     const props = this.props;
     if (props.renderMode === 'cells') {
-      return new CollectionLoadingLayer({
+      return new CellLoadingLayer({
         ...props,
         ...this.getSubLayerProps({ id: 'collection' }),
       });

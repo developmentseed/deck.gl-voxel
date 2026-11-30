@@ -14,7 +14,7 @@ const mesh = await prepareCellMesh(
     spacing: [2, -3, 5],
     values: new Float32Array([0.5]),
     valueDimensions: [1, 1, 1],
-    valueScale: 1,
+    valueResolutionScale: 1,
     validity: new Uint8Array([1]),
     ground: new Float32Array([100]),
     elevationScales: new Float32Array([0.01]),

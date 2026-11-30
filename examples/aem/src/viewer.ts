@@ -11,11 +11,7 @@ import {
   pickCellCollection,
   type VoxelGeometry,
 } from 'deck.gl-voxel';
-import {
-  type GeoZarrCollection,
-  type GeoZarrCollectionTile,
-  ZarrVoxelLayer,
-} from 'deck.gl-voxel-zarr';
+import { type CellReader, type CellTile, ZarrVoxelLayer } from 'deck.gl-voxel-zarr';
 import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { BoreholeLog } from './borehole.js';
@@ -109,7 +105,7 @@ export const INITIAL_VIEW: MapViewState = {
 };
 
 export type Hover = { readonly x: number; readonly y: number } & (
-  { readonly hit: CellHit; readonly tile: GeoZarrCollectionTile } | { readonly text: string }
+  { readonly hit: CellHit; readonly tile: CellTile } | { readonly text: string }
 );
 
 interface AemViewerOptions {
@@ -118,16 +114,16 @@ interface AemViewerOptions {
   readonly onHover: (value: Hover | undefined) => void;
   readonly onError: (error: Error) => void;
   readonly onBoreholeClick: (borehole: BoreholeLog) => void;
-  readonly onSourceLoad: (source: GeoZarrCollection) => void;
-  readonly onSourceUpdate: (source: GeoZarrCollection) => void;
+  readonly onSourceLoad: (source: CellReader) => void;
+  readonly onSourceUpdate: (source: CellReader) => void;
 }
 
-/** Owns the WebGPU camera and light basemap; its Zarr layer owns loading and cached data. */
+/** Owns the WebGPU camera and light basemap. Its Zarr layer owns loading and cached data. */
 export class AemViewer implements ChunkInspectorView {
   readonly deck: Deck<MapView>;
   private readonly map: MapLibreMap;
   private readonly listeners = new Set<() => void>();
-  private source: GeoZarrCollection | undefined;
+  private source: CellReader | undefined;
   private view: MapViewState = INITIAL_VIEW;
   private visibleBins = 1023;
   private hoveredCell: { readonly x: number; readonly y: number } | undefined;
@@ -229,8 +225,8 @@ export class AemViewer implements ChunkInspectorView {
     });
     canvas.addEventListener('pointerleave', this.clearHover, { signal: this.lifetime.signal });
   }
-  /** Borrows layer-owned metadata for the UI; the layer retains cancellation and disposal. */
-  private readonly sourceLoaded = (source: GeoZarrCollection): void => {
+  /** Borrows layer-owned metadata for the UI. The layer retains cancellation and disposal. */
+  private readonly sourceLoaded = (source: CellReader): void => {
     if (this.disposed) {
       return;
     }
@@ -238,7 +234,7 @@ export class AemViewer implements ChunkInspectorView {
     this.options.onSourceLoad(source);
   };
   /** Refreshes picking and inspector context after the layer publishes changed tiles or loading state. */
-  private readonly sourceUpdated = (source: GeoZarrCollection): void => {
+  private readonly sourceUpdated = (source: CellReader): void => {
     if (this.disposed) {
       return;
     }
@@ -255,7 +251,7 @@ export class AemViewer implements ChunkInspectorView {
     this.visibleBins = mask;
     this.render();
   }
-  /** Pauses tile reads while hiding volume drawing and picking; cached tiles and context layers remain available. */
+  /** Pauses tile reads while hiding volume drawing and picking. Cached tiles and context layers remain available. */
   setVolumeVisible(visible: boolean): void {
     this.volumeVisible = visible;
     this.render();
@@ -412,7 +408,7 @@ export class AemViewer implements ChunkInspectorView {
     this.options.onHover(hit ? { ...point, ...hit } : undefined);
   }
   /** Finds the same native column and stored value that the opaque renderer displays. */
-  pick(x: number, y: number): { hit: CellHit; tile: GeoZarrCollectionTile } | undefined {
+  pick(x: number, y: number): { hit: CellHit; tile: CellTile } | undefined {
     if (!this.volumeVisible) {
       return undefined;
     }
@@ -521,7 +517,7 @@ export class AemViewer implements ChunkInspectorView {
     }
   }
   /** Exposes source diagnostics with the same physical clipping as the displayed cells. */
-  getReader(): Pick<GeoZarrCollection, 'getDebugState'> | undefined {
+  getReader(): Pick<CellReader, 'getDebugState'> | undefined {
     return this.source ? this.inspectorReader : undefined;
   }
   /** Maps the inspector's normalized cube into its already displayed common XYZ bounds. */
@@ -544,7 +540,7 @@ export class AemViewer implements ChunkInspectorView {
       ? { x: bounds.left, y: bounds.top, width: viewport.width, height: viewport.height }
       : undefined;
   }
-  /** Subscribes to view or source changes; the returned function removes the listener. */
+  /** Subscribes to view or source changes. The returned function removes the listener. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

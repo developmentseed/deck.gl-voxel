@@ -5,7 +5,7 @@ import {
   NativeSelect,
   NativeSelectOption,
 } from '@deck.gl-voxel/example-ui/components/native-select';
-import type { GeoZarrCollection, GeoZarrCollectionStats } from 'deck.gl-voxel-zarr';
+import type { CellReader, CellReaderStats } from 'deck.gl-voxel-zarr';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { BoreholeLog } from './borehole.js';
@@ -42,8 +42,8 @@ const PLACES: Readonly<Record<string, readonly [number, number, number]>> = {
 
 function App() {
   const [viewer, setViewer] = useState<AemViewer>();
-  const [source, setSource] = useState<GeoZarrCollection>();
-  const [stats, setStats] = useState<GeoZarrCollectionStats>();
+  const [source, setSource] = useState<CellReader>();
+  const [stats, setStats] = useState<CellReaderStats>();
   const [error, setError] = useState('');
   const [mask, setMask] = useState(1023);
   const [survey, setSurvey] = useState('all');
@@ -249,15 +249,15 @@ function App() {
             ? 'Opening published GeoZarr…'
             : !volumeVisible
               ? 'Volume hidden; tile loading paused'
-              : stats?.active
-                ? `Refining ${stats.active} tiles (${stats.queued} remaining)`
+              : stats?.activeTileLoads
+                ? `Refining ${stats.activeTileLoads} tiles (${stats.pendingTileCount} remaining)`
                 : `${source.getTiles().length} tiles settled`}
         </p>
         {stats ? (
           <p className="metadata">
             CPU {((stats.cacheBytes + stats.meshBytes) / 1048576).toFixed(0)} MiB |{' '}
-            {stats.cacheHits} reused tiles
-            {stats.budgetLimited ? ' | View exceeds cache budget' : ''}
+            {stats.meshCacheHits} reused tiles
+            {stats.meshBudgetExceeded ? ' | View exceeds cache budget' : ''}
           </p>
         ) : null}
         {error || stats?.errors.length ? (
@@ -302,9 +302,9 @@ function App() {
             <>
               <strong>{(hover.hit.value * 100).toFixed(1)}% coarse fraction</strong>
               <br />
-              {hover.tile.level === 0
+              {hover.tile.levelIndex === 0
                 ? 'Native grid sample'
-                : `Stored L${hover.tile.level} average (${250 * 2 ** hover.tile.level} Mercator units)`}
+                : `Stored L${hover.tile.levelIndex} average (${250 * 2 ** hover.tile.levelIndex} Mercator units)`}
               <br />
               Elevation {hover.hit.physicalZ.toFixed(1)} m | Ground {hover.hit.groundZ.toFixed(1)} m
               <br />

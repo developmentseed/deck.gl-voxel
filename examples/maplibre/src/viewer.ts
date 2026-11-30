@@ -3,7 +3,7 @@ import type { ChunkInspectorView } from '@deck.gl-voxel/example-ui';
 import { webgpuAdapter } from '@luma.gl/webgpu';
 import { Matrix4 } from '@math.gl/core';
 import { getVoxelVolumeToCommon, type VoxelData, type VoxelGeometry } from 'deck.gl-voxel';
-import { type ZarrVolume, ZarrVoxelLayer } from 'deck.gl-voxel-zarr';
+import { type VolumeReader, ZarrVoxelLayer } from 'deck.gl-voxel-zarr';
 import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Dataset } from './datasets.js';
@@ -54,7 +54,7 @@ function getViewState(map: MapLibreMap): MapViewState {
   };
 }
 
-/** Owns one map and deck instance. Settings updates retain them; dispose releases listeners, reads and GPU resources. */
+/** Owns one map and deck instance. Settings updates retain them. Dispose releases listeners, reads and GPU resources. */
 export class ExampleViewer implements ChunkInspectorView {
   private readonly map: MapLibreMap;
   private readonly deck: Deck<MapView>;
@@ -62,7 +62,7 @@ export class ExampleViewer implements ChunkInspectorView {
   private readonly listeners = new Set<() => void>();
   private settings: ViewerSettings | undefined;
   private matrix = new Matrix4();
-  private reader: ZarrVolume | undefined;
+  private reader: VolumeReader | undefined;
   private frame: VoxelData | undefined;
   private completeFrame: VoxelData | undefined;
   private epoch = 0;
@@ -303,7 +303,7 @@ export class ExampleViewer implements ChunkInspectorView {
   }
 
   /** Current reader, including its optional read-only chunk diagnostics. */
-  getReader(): ZarrVolume | undefined {
+  getReader(): VolumeReader | undefined {
     return this.reader;
   }
   /** Uses the renderer's camera, geometry and display transform for outlines. */
@@ -335,7 +335,7 @@ export class ExampleViewer implements ChunkInspectorView {
         }
       : undefined;
   }
-  /** Returns an unsubscribe function; inspector instances never attach duplicate map listeners. */
+  /** Returns an unsubscribe function. Inspector instances never attach duplicate map listeners. */
   subscribe(listener: () => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);

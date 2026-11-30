@@ -28,7 +28,7 @@ interface VerticalGrid {
 }
 
 /** Where the grid sits on the map and which source cells to blend for each row and column. */
-export interface ProjectedGrid {
+export interface MercatorResamplingPlan {
   readonly dimensions: Vector3;
   readonly origin: Vector3;
   readonly spacing: Vector3;
@@ -47,7 +47,7 @@ export interface ProjectedGrid {
  * @returns A new values array and a grid in deck.gl's shared map coordinates.
  * @throws {Error} If the bounds, vertical geometry, or array size are invalid.
  */
-export function projectGeographicVolume(
+export function resampleGeographicVolumeToMercator(
   values: Float32Array,
   dimensions: Vector3,
   origin: Vector3,
@@ -66,7 +66,7 @@ export function projectGeographicVolume(
     throw new Error('Geographic volume requires a finite vertical origin and nonzero spacing.');
   }
 
-  const grid = createProjectedGrid(
+  const resampling = createMercatorResampling(
     {
       affine: [spacing[0], 0, origin[0], 0, spacing[1], origin[1]],
       arrayWidth: width,
@@ -75,9 +75,9 @@ export function projectGeographicVolume(
     { count: depth, origin: origin[2], spacing: spacing[2] },
   );
 
-  return projectFrame(
+  return resampleVolumeFrame(
     { data: values, shape: [depth, height, width], stride: [width * height, width, 1] },
-    grid,
+    resampling,
   );
 }
 
@@ -86,21 +86,27 @@ export function projectGeographicVolume(
  * can be reused for every time step because the grid geometry stays the same. Web Mercator's
  * scale varies with latitude, so use the middle latitude to set one height scale for the grid.
  *
- * @param level - North-up grid in degrees. Coordinates describe cell edges.
+ * @param sourceGrid - North-up grid in degrees. Coordinates describe cell edges.
  * @param vertical - First vertical grid edge and signed cell size in meters. Positive Z is up.
  * @param validSupport - Optional west, south, east and north edges of the actual data.
  * @returns Map grid geometry and a lookup for blending source cells.
  * @throws {Error} If the grid transform or bounds are outside what the map grid supports.
  */
-export function createProjectedGrid(
-  level: GeographicGrid,
+export function createMercatorResampling(
+  sourceGrid: GeographicGrid,
   vertical: VerticalGrid,
   validSupport?: unknown,
-): ProjectedGrid {
-  const [dx, skewX, westEdge, skewY, dy, northEdge] = level.affine;
-  const { arrayWidth: width, arrayHeight: height } = level;
+): MercatorResamplingPlan {
+  const [dx, skewX, westEdge, skewY, dy, northEdge] = sourceGrid.affine;
+  const { arrayWidth: width, arrayHeight: height } = sourceGrid;
 
-  if (!level.affine.every(Number.isFinite) || dx <= 0 || dy >= 0 || skewX !== 0 || skewY !== 0) {
+  if (
+    !sourceGrid.affine.every(Number.isFinite) ||
+    dx <= 0 ||
+    dy >= 0 ||
+    skewX !== 0 ||
+    skewY !== 0
+  ) {
     throw new Error('Geographic Zarr volumes require a north-up affine.');
   }
 
@@ -181,24 +187,24 @@ function sampleAxis(index: number, count: number): AxisSample {
  * If any contributing neighbor has not loaded, the output stays NaN until it arrives
  * This keeps a partial blend from appearing as though it were a completed value
  * @param frame - Decoded frame with dimensions in Z, Y, X order
- * @param grid - Source cell indices and blend weights for each output row and column
+ * @param resampling - Source cell indices and blend weights for each output row and column
  * @param noDataValue - Optional value that marks missing cells
- * @param available - Source readiness flags in the frame's stride order, with zero for cells not yet loaded
+ * @param loadedMask - Source readiness flags in the frame's stride order, with zero for cells not yet loaded
  * @returns A new grid with X changing fastest in memory
  */
-export function projectFrame(
+export function resampleVolumeFrame(
   frame: Chunk<'float32'>,
-  grid: ProjectedGrid,
+  resampling: MercatorResamplingPlan,
   noDataValue?: number,
-  available?: Uint8Array,
+  loadedMask?: Uint8Array,
 ): VoxelData {
-  const [width, height, depth] = grid.dimensions;
+  const [width, height, depth] = resampling.dimensions;
   const [strideZ = 0, strideY = 0, strideX = 0] = frame.stride;
   const values = new Float32Array(width * height * depth);
 
   for (let z = 0; z < depth; z++) {
-    for (const [y, row] of grid.rows.entries()) {
-      for (const [x, column] of grid.columns.entries()) {
+    for (const [y, row] of resampling.rows.entries()) {
+      for (const [x, column] of resampling.columns.entries()) {
         let sum = 0;
         let weight = 0;
         let ready = true;
@@ -211,8 +217,8 @@ export function projectFrame(
 
             if (
               contribution > 0 &&
-              available &&
-              !available[z * strideZ + row[j] * strideY + column[i] * strideX]
+              loadedMask &&
+              !loadedMask[z * strideZ + row[j] * strideY + column[i] * strideX]
             ) {
               ready = false;
             }
@@ -228,5 +234,10 @@ export function projectFrame(
     }
   }
 
-  return { values, dimensions: grid.dimensions, origin: grid.origin, spacing: grid.spacing };
+  return {
+    values,
+    dimensions: resampling.dimensions,
+    origin: resampling.origin,
+    spacing: resampling.spacing,
+  };
 }

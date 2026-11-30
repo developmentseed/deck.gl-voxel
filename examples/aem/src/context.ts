@@ -32,11 +32,11 @@ interface Well {
   intervals: BoreholeInterval[];
   segments: Segment[];
 }
-function record(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
 }
-function coordinate(v: unknown): v is number[] {
-  return Array.isArray(v) && v.length >= 2 && v.every(Number.isFinite);
+function isCoordinate(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length >= 2 && value.every(Number.isFinite);
 }
 async function parquet() {
   const [reader, { decompress }] = await Promise.all([import('hyparquet'), import('fzstd')]);
@@ -235,7 +235,7 @@ export async function attachContext(
           }
           deadline = performance.now() + 8;
         }
-        if (!record(row) || !record(row.geometry) || !Array.isArray(row.geometry.coordinates)) {
+        if (!isRecord(row) || !isRecord(row.geometry) || !Array.isArray(row.geometry.coordinates)) {
           continue;
         }
         if (
@@ -248,7 +248,7 @@ export async function attachContext(
         for (let i = 1; i < points.length; i++) {
           const a = points[i - 1],
             b = points[i];
-          if (!coordinate(a) || !coordinate(b) || !inside(a[0] ?? 0, a[1] ?? 0)) {
+          if (!isCoordinate(a) || !isCoordinate(b) || !inside(a[0] ?? 0, a[1] ?? 0)) {
             continue;
           }
           const ax = a[0] ?? 0,
@@ -290,7 +290,11 @@ export async function attachContext(
         }
         const wells = new Map<string, Well>();
         for (const [rowIndex, row] of rows.entries()) {
-          if (!record(row) || !record(row.geometry) || !coordinate(row.geometry.coordinates)) {
+          if (
+            !isRecord(row) ||
+            !isRecord(row.geometry) ||
+            !isCoordinate(row.geometry.coordinates)
+          ) {
             continue;
           }
           const [x = 0, y = 0] = row.geometry.coordinates,
