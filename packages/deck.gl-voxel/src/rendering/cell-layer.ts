@@ -6,6 +6,7 @@ import {
   Viewport,
 } from '@deck.gl/core';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
+import { CubeGeometry } from '@luma.gl/engine';
 import type { CellMesh } from '../data/cell-mesh.js';
 import { type CellClipBounds, getCellMeshBounds } from '../geometry/cell-bounds.js';
 import type { Vector3, VoxelCellLayerProps } from '../types.js';
@@ -182,59 +183,33 @@ class CommonSpaceMeshLayer extends SimpleMeshLayer<unknown, CommonSpaceMeshProps
 }
 
 /**
- * Builds a closed indexed cube in the layer's Z/Y/X basis, with darker side faces.
+ * Adapts luma.gl's indexed cube to unit dimensions and darker sides in the layer's Z/Y/X basis.
  * Only CPU geometry is shared; each stock sublayer creates and releases its own GPU copy.
  */
-function unitCube() {
-  const faces = [
-    [0, 2, 1, 3],
-    [4, 5, 6, 7],
-    [0, 1, 4, 5],
-    [2, 6, 3, 7],
-    [0, 4, 2, 6],
-    [1, 3, 5, 7],
-  ];
-  const faceNormals = [
-    [0, 0, -1],
-    [0, 0, 1],
-    [0, -1, 0],
-    [0, 1, 0],
-    [-1, 0, 0],
-    [1, 0, 0],
-  ];
-  const positions = new Float32Array(24 * 3),
-    normals = new Float32Array(24 * 3),
-    colors = new Float32Array(24 * 3),
-    indices = new Uint16Array(36);
-  for (const [face, corners] of faces.entries()) {
-    const normal = faceNormals[face] ?? [0, 0, 1];
-    for (const [vertex, corner] of corners.entries()) {
-      const offset = (face * 4 + vertex) * 3;
-      positions.set(
-        [((corner >> 2) & 1) - 0.5, ((corner >> 1) & 1) - 0.5, (corner & 1) - 0.5],
-        offset,
-      );
-      normals.set([normal[2] ?? 0, normal[1] ?? 0, normal[0] ?? 0], offset);
-      colors.fill(face < 2 ? 1 : 0.84, offset, offset + 3);
-    }
-    indices.set(
-      [0, 1, 2, 2, 1, 3].map((vertex) => face * 4 + vertex),
-      face * 6,
-    );
+function unitCube(): CubeGeometry {
+  const source = new CubeGeometry();
+  const positions = source.attributes.POSITION?.value,
+    normals = source.attributes.NORMAL?.value;
+  if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array)) {
+    throw new Error('Cell cube requires float32 positions and normals.');
   }
-  return {
-    indices: { size: 1, value: indices },
+  const colors = new Float32Array(positions.length);
+  for (let offset = 0; offset < colors.length; offset += 3) {
+    // Local X becomes physical Z, so its end faces retain the unshaded palette color.
+    colors.fill(Math.abs(normals[offset] ?? 0) === 1 ? 1 : 0.84, offset, offset + 3);
+  }
+  return new CubeGeometry({
     attributes: {
-      positions: { size: 3, value: positions },
-      normals: { size: 3, value: normals },
-      colors: { size: 3, value: colors },
+      // CubeGeometry spans [-1, 1]; instance dimensions require a unit side length.
+      POSITION: { size: 3, value: positions.map((value) => value * 0.5) },
+      COLOR_0: { size: 3, value: colors },
     },
-  };
+  });
 }
 
 const cube = unitCube();
 /** A distinct mesh identity makes SimpleMeshLayer rebuild its model when cuts need per-run XY sizes. */
-const slicedCube = { ...cube };
+const slicedCube = new CubeGeometry({ attributes: cube.attributes });
 
 interface PreparedCells {
   readonly exaggeration: number;
