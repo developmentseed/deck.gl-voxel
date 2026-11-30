@@ -891,3 +891,149 @@ test('mesh budget status follows retained bytes after clearing fields and dispos
     collection.dispose();
   }
 });
+
+test('leaving an over-budget pinned view evicts meshes without another tile load', async () => {
+  const f = fixture();
+  let chunkReads = 0;
+  const store = {
+    get(path, options) {
+      if (path.includes('/c/')) {
+        chunkReads++;
+      }
+      return f.store.get(path, options);
+    },
+  };
+  const collection = await GeoZarrCollection.open(store, {
+    fields: f.fields,
+    bins: 10,
+    valueRange: [0, 1],
+    maxMeshBytes: 1,
+  });
+  try {
+    collection.update(
+      new WebMercatorViewport({
+        width: 600,
+        height: 500,
+        longitude: 0,
+        latitude: 0,
+        zoom: 15,
+      }),
+      20,
+    );
+    await settled(collection);
+    assert.equal(collection.getTiles().length, 2, 'visible tiles stay pinned above the budget');
+    assert.ok(collection.getStats().meshBytes > 1);
+    assert.equal(collection.getStats().budgetLimited, true);
+    const readsBeforePan = chunkReads;
+    assert.ok(readsBeforePan > 0);
+    collection.update(
+      new WebMercatorViewport({
+        width: 600,
+        height: 500,
+        longitude: 100,
+        latitude: 20,
+        zoom: 12,
+      }),
+      20,
+    );
+    assert.equal(collection.getTiles().length, 0);
+    assert.equal(collection.getStats().meshBytes, 0);
+    assert.equal(collection.getStats().budgetLimited, false);
+    assert.equal(chunkReads, readsBeforePan, 'navigation evicts without a fresh load');
+  } finally {
+    collection.dispose();
+  }
+});
+
+test('scalar refinement shares native coverage until field ownership changes', async () => {
+  const f = fixture(),
+    coverageReads = [];
+  const store = {
+    get(path, options) {
+      if (/\/(validity|ground)\/c\//.test(path)) {
+        coverageReads.push(path);
+      }
+      return f.store.get(path, options);
+    },
+  };
+  const collection = await GeoZarrCollection.open(store, {
+    fields: f.fields,
+    bins: 10,
+    valueRange: [0, 1],
+    maxCacheBytes: 0,
+  });
+  const viewport = (zoom) =>
+    new WebMercatorViewport({
+      width: 600,
+      height: 500,
+      longitude: 0,
+      latitude: 0,
+      zoom,
+    });
+  const retainedBytes = (tiles) => {
+    const buffers = new Set(
+      tiles.flatMap(({ mesh }) =>
+        [mesh.instances, ...Object.values(mesh.grid).filter(ArrayBuffer.isView)].map(
+          (array) => array.buffer,
+        ),
+      ),
+    );
+    return [...buffers].reduce((bytes, buffer) => bytes + buffer.byteLength, 0);
+  };
+  try {
+    collection.update(viewport(8), 20);
+    await settled(collection);
+    const coarse = collection.getTiles();
+    assert.equal(coarse.length, 2);
+    assert.ok(coarse.every((tile) => tile.level === 1));
+    const initialReads = coverageReads.length;
+    assert.ok(initialReads > 0);
+    collection.update(viewport(15), 20);
+    await settled(collection);
+    const fine = collection.getTiles();
+    assert.equal(fine.length, 2);
+    assert.ok(fine.every((tile) => tile.level === 0));
+    assert.equal(coverageReads.length, initialReads, 'refinement reads only finer scalars');
+    for (const tile of fine) {
+      const previous = coarse.find((entry) => entry.id === tile.id);
+      assert.ok(previous);
+      assert.equal(tile.mesh.grid.validity, previous.mesh.grid.validity);
+      assert.equal(tile.mesh.grid.ground, previous.mesh.grid.ground);
+      assert.equal(tile.mesh.grid.elevationScales, previous.mesh.grid.elevationScales);
+      assert.equal(tile.mesh.grid.validityBits, true);
+    }
+    const retained = [...coarse, ...fine];
+    assert.equal(collection.getStats().meshBytes, retainedBytes(retained));
+    assert.ok(
+      collection.getStats().meshBytes <
+        retained.reduce((bytes, tile) => bytes + tile.mesh.bytes, 0),
+      'shared coverage contributes once to the cache budget',
+    );
+    const alpha = fine.find((tile) => tile.field.path === 'alpha'),
+      beta = fine.find((tile) => tile.field.path === 'beta');
+    assert.ok(alpha && beta);
+    assert.ok(Number.isNaN(cellValue(alpha.mesh.grid, 0, 0, 0)));
+    assert.equal(cellValue(alpha.mesh.grid, 1, 0, 0), Math.fround(0.2));
+    assert.equal(cellValue(beta.mesh.grid, 0, 0, 0), Math.fround(0.8));
+    assert.ok(Number.isNaN(cellValue(beta.mesh.grid, 1, 0, 0)));
+    collection.update(viewport(8), 20, new Set(['beta']));
+    await settled(collection);
+    const [selected] = collection.getTiles();
+    assert.ok(selected);
+    assert.equal(selected.field.path, 'beta');
+    assert.ok(coverageReads.length > initialReads);
+    assert.notEqual(selected.mesh.grid.validity, beta.mesh.grid.validity);
+    assert.equal(cellValue(selected.mesh.grid, 1, 0, 0), Math.fround(0.6));
+    assert.equal(collection.getStats().meshBytes, retainedBytes([selected]));
+    collection.update(viewport(15), 20, new Set(['beta']));
+    await settled(collection);
+    const [selectedFine] = collection.getTiles();
+    assert.ok(selectedFine);
+    assert.equal(cellValue(selectedFine.mesh.grid, 1, 0, 0), Math.fround(0.8));
+    assert.equal(collection.getStats().meshBytes, retainedBytes([selected, selectedFine]));
+    collection.dispose();
+    assert.equal(collection.getStats().meshBytes, 0);
+  } finally {
+    collection.dispose();
+  }
+});
