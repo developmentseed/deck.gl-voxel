@@ -23,7 +23,6 @@ export interface ViewerSettings {
   readonly isovalue: number;
   readonly density: number;
   readonly exaggeration: number;
-  readonly playing: boolean;
   readonly revision: number;
   readonly slowRequests: boolean;
 }
@@ -228,7 +227,6 @@ export class ExampleViewer implements ChunkInspectorView {
           ...(dataset.sourceOptions && { sourceOptions: dataset.sourceOptions }),
           fetch: this.fetch,
           frameIndex: settings.frameIndex,
-          preload: settings.playing,
           maxCacheBytes: FRAME_CACHE_BYTES,
           maxRequests: settings.slowRequests && typeof dataset.volumeSource === 'string' ? 2 : 6,
           requestTimeout: settings.slowRequests ? SLOW_REQUEST_TIMEOUT_MS : REQUEST_TIMEOUT_MS,

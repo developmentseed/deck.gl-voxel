@@ -31,7 +31,6 @@ const ChunkInspector = lazy(() =>
   })),
 );
 const HOUR_MS = 3_600_000;
-const PLAYBACK_DELAY_MS = 700;
 
 function isDatasetId(value: string | null): value is DatasetId {
   return value === 'helene' || value === 'milton' || (import.meta.env.DEV && value === 'chunks');
@@ -68,8 +67,6 @@ function App() {
   const [ready, setReady] = useState(false),
     [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error>();
-  const [playing, setPlaying] = useState(false),
-    [speed, setSpeed] = useState(1);
   const [renderMode, setRenderMode] = useState<'volume' | 'isosurface'>('volume');
   const [isovalue, setIsovalue] = useState((initial.valueRange[0] + initial.valueRange[1]) / 2);
   const [density, setDensity] = useState(initial.density),
@@ -94,7 +91,6 @@ function App() {
       },
       onError: (failure: Error) => {
         setError(failure);
-        setPlaying(false);
         setLoading(false);
       },
       onHover: setHover,
@@ -131,38 +127,16 @@ function App() {
       isovalue,
       density,
       exaggeration,
-      playing,
       revision,
       slowRequests,
     }),
-    [
-      dataset,
-      frameIndex,
-      renderMode,
-      isovalue,
-      density,
-      exaggeration,
-      playing,
-      revision,
-      slowRequests,
-    ],
+    [dataset, frameIndex, renderMode, isovalue, density, exaggeration, revision, slowRequests],
   );
   useEffect(() => {
     view?.update(settings);
   }, [view, settings]);
-  useEffect(() => {
-    if (!playing || loading || frameCount < 2) {
-      return;
-    }
-    const timer = setTimeout(() => {
-      setLoading(true);
-      setFrameIndex((frameIndex + 1) % frameCount);
-    }, PLAYBACK_DELAY_MS / speed);
-    return () => clearTimeout(timer);
-  }, [playing, loading, frameCount, speed, frameIndex]);
   function selectDataset(id: DatasetId): void {
     const next = datasets[id];
-    setPlaying(false);
     setReady(false);
     setLoading(true);
     setError(undefined);
@@ -183,7 +157,6 @@ function App() {
     }
   }
   function reload(): void {
-    setPlaying(false);
     setReady(false);
     setLoading(true);
     setError(undefined);
@@ -301,7 +274,6 @@ function App() {
               onValueChange={(values) => {
                 const value = values[0];
                 if (value !== undefined) {
-                  setPlaying(false);
                   if (draggingTime.current) {
                     setDraftFrame(value);
                   } else {
@@ -317,29 +289,6 @@ function App() {
                 }
               }}
             />
-            <div className="flex items-center gap-2">
-              <Button
-                id="play"
-                size="sm"
-                disabled={!ready || frameCount < 2}
-                onClick={() => setPlaying((value) => !value)}
-              >
-                {playing ? 'Pause' : 'Play'}
-              </Button>
-              <div className="ml-auto flex items-center gap-2">
-                <Label htmlFor="speed">Speed</Label>
-                <NativeSelect
-                  id="speed"
-                  size="sm"
-                  value={speed}
-                  onChange={(event) => setSpeed(Number(event.target.value))}
-                >
-                  <NativeSelectOption value="0.5">0.5×</NativeSelectOption>
-                  <NativeSelectOption value="1">1×</NativeSelectOption>
-                  <NativeSelectOption value="2">2×</NativeSelectOption>
-                </NativeSelect>
-              </div>
-            </div>
           </div>
           <div className="grid gap-3">
             <div className="flex items-center justify-between">

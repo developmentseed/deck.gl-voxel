@@ -140,9 +140,9 @@ try {
     await page.evaluate(() => window.inspectorDrawing.outlineAlpha > 0.5),
     'A missing chunk selection must not dim the next frame',
   );
-  await page.getByRole('button', { name: 'Play', exact: true }).click();
+  await time.focus();
+  await time.press('ArrowRight');
   await page.waitForFunction(() => document.querySelector('#time')?.textContent?.includes('02:00'));
-  await page.getByRole('button', { name: 'Pause', exact: true }).click();
   await idle();
   const beforeZoom = requests;
   const controlsBeforeZoom = await page
@@ -272,7 +272,7 @@ try {
   }
   await touch.close();
   assert.deepEqual(errors, []);
-  console.log('MapLibre inspector, controls, cache reuse and playback passed');
+  console.log('MapLibre inspector, controls, cache reuse and frame selection passed');
 } finally {
   await browser.close();
   await server.close();
