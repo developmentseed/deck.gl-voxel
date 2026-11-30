@@ -22,6 +22,8 @@ import type { BoreholeLog } from './borehole.js';
 
 /** Ground-relative exaggeration shared by volumes, context and camera focus. */
 export const EXAGGERATION = 20;
+const DECODED_CACHE_BYTES = 128 * 1024 * 1024;
+const MESH_CACHE_BYTES = 192 * 1024 * 1024;
 /** CSS-pixel hit radii give mouse and touch wider targets while keeping the drawn lines thin. */
 const BOREHOLE_PICK_RADIUS = { mouse: 12, touch: 22 } as const;
 /** Converts a displayed geographic point with the same latitude-dependent height units as the cell renderer. */
@@ -373,7 +375,9 @@ export class AemViewer implements ChunkInspectorView {
             verticalCoordinates: 'z',
             groundElevation: 'ground_elevation',
             validity: 'validity',
+            maxMeshBytes: MESH_CACHE_BYTES,
           },
+          maxCacheBytes: DECODED_CACHE_BYTES,
           palette: this.options.palette,
           valueRange: [0, 1],
           exaggeration: EXAGGERATION,
