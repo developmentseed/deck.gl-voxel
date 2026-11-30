@@ -1,4 +1,4 @@
-[California DWR airborne electromagnetic surveys](https://data.cnra.ca.gov/dataset/aem) estimate the fraction of coarse sediment below ground; this example streams those grids as GeoZarr cells.
+[California DWR airborne electromagnetic surveys](https://data.cnra.ca.gov/dataset/aem) estimate the fraction of coarse sediment below ground. This example streams those grids as GeoZarr cells.
 
 ```ts
 import { Deck, MapView } from '@deck.gl/core';
