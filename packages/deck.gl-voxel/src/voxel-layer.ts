@@ -1,7 +1,9 @@
 import { CompositeLayer, type DefaultProps } from '@deck.gl/core';
-import { CellLayer } from './rendering/cell-layer.js';
-import { RaymarchVoxelLayer } from './rendering/raymarch-layer.js';
-import type { RaymarchVoxelLayerProps, VoxelCellLayerProps, VoxelLayerProps } from './types.js';
+import { CellLayer } from './cells/layer.js';
+import type { VoxelCellLayerProps } from './cells/types.js';
+import type { VoxelLayerProps } from './types.js';
+import { RaymarchVoxelLayer } from './volume/layer.js';
+import type { RaymarchVoxelLayerProps } from './volume/types.js';
 
 type SharedDefaults = {
   coordinateSystem: VoxelLayerProps['coordinateSystem'];

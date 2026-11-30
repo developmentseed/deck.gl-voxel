@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { SimpleMeshLayer } from '@deck.gl/mesh-layers';
+import { CellLayer } from '../dist/cells/layer.js';
 import { prepareCellMesh, VoxelDepthEffect, VoxelLayer } from '../dist/index.js';
-import { CellLayer } from '../dist/rendering/cell-layer.js';
-import { RaymarchVoxelLayer } from '../dist/rendering/raymarch-layer.js';
+import { RaymarchVoxelLayer } from '../dist/volume/layer.js';
 
 const volume = { values: new Float32Array([0.5]), dimensions: [1, 1, 1] };
 const palette = new Uint8Array([50, 136, 189, 255, 213, 62, 79, 255]);

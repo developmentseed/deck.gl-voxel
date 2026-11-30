@@ -1,11 +1,7 @@
 /**
- * Draws a 3D grid by tracing a line from the camera through each pixel.
- * Positions inside the grid are fractions along three axes. For example,
- * (0.5, 0.5, 0.5) is the center, regardless of the grid's size or location on the map.
- * Each binding is a numbered slot for a GPU buffer or texture. The slots here match the
- * ones set in createVoxelResources, where TypeScript supplies the actual GPU objects.
- * The shader reads camera and style settings at the offsets written by
- * {@link import('../uniforms.js').createVoxelUniforms}.
+ * Ray marches a 3D grid using normalized coordinates along each axis.
+ * Bindings match {@link import('../resources.js').createVoxelResources}; uniform offsets
+ * match {@link import('../uniforms.js').createVoxelUniforms}.
  * @see https://www.w3.org/TR/WGSL/#memory-layout
  */
 export const voxelShader = /* wgsl */ `
@@ -14,8 +10,6 @@ struct VoxelUniforms {
   viewport: vec4f,
   dimensions: vec3f,
   maxSteps: f32,
-  extent: vec3f,
-  opacityUnitDistance: f32,
   clipMin: vec3f,
   clipMax: vec3f,
   valueRange: vec2f,
@@ -27,6 +21,7 @@ struct VoxelUniforms {
   colorCoordinate: f32,
   renderMode: f32,
   isovalue: f32,
+  opacityUnitDistance: f32,
   volumeToView: mat4x4f,
   normalToView: mat4x4f,
   volumeToOpacity: mat4x4f,
@@ -51,17 +46,9 @@ struct VoxelUniforms {
 }
 
 /**
- * Works backward from a screen position and depth to a point in the 3D grid.
- * NDC means normalized device coordinates. X and Y go from -1 to 1 across the
- * current view, with (0, 0) in the center. This is the coordinate range the camera
- * projection uses, so convert from pixels first. The center is still (0, 0) when
- * the view changes size, for example at pixel (400, 300) in an 800 by 600 view.
- *
- * The matrix returns (x, y, z, w), a point in homogeneous coordinates. Here w
- * is the scale factor for the first three numbers. Divide each by w to get the
- * grid position. For example, (2, 4, 6, 2) becomes (1, 2, 3).
- * @param ndc - Screen position scaled so bottom left is (-1, -1) and top right is (1, 1).
- * @param depth - Projected Z in deck.gl's depth convention. See fragmentMain.
+ * Converts normalized screen coordinates and projected depth to grid coordinates.
+ * @param ndc - XY in [-1, 1], with Y increasing upward.
+ * @param depth - Z in deck.gl's projection convention, with near at -1 and far at 1.
  * @returns A point measured relative to the grid. Its faces lie at 0 and 1.
  * @see https://www.w3.org/TR/webgpu/#coordinate-systems
  */
@@ -147,12 +134,11 @@ fn sampleScalar(position: vec3f) -> vec2f {
 }
 
 /**
- * Reads two neighboring RGBA entries from the color ramp and blends them. Each entry
- * is one pixel in the GPU texture, so the entry index is X and Y is always zero.
+ * Linearly interpolates transfer-function entries at a normalized coordinate.
  * @param coordinate - How far along the color ramp to read, from 0 to 1.
  * @returns RGB before alpha is applied, plus alpha for the configured reference distance.
  */
-fn lookup(coordinate: f32) -> vec4f {
+fn sampleTransferFunction(coordinate: f32) -> vec4f {
   let last = i32(textureDimensions(transfer).x) - 1;
   let index = clamp(coordinate, 0.0, 1.0) * f32(last);
   let low = i32(floor(index));
@@ -170,12 +156,12 @@ fn lookup(coordinate: f32) -> vec4f {
  */
 fn sampleColor(value: f32, position: vec3f) -> vec4f {
   let coordinate = (value - voxel.valueRange.x) / (voxel.valueRange.y - voxel.valueRange.x);
-  var color = lookup(coordinate);
+  var color = sampleTransferFunction(coordinate);
 
   if (voxel.colorCoordinate > 0.5) {
     let axis = u32(voxel.colorCoordinate) - 1u;
 
-    color = vec4f(lookup(position[axis]).rgb, color.a);
+    color = vec4f(sampleTransferFunction(position[axis]).rgb, color.a);
   }
 
   return color;
@@ -312,7 +298,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
  * Shades a pixel by tracing a ray through the volume or finding the first surface hit.
  * Turn canvas pixels into a position relative to this view. Flip Y because pixel Y
  * increases down the canvas while NDC Y increases upward. For the ray's Z endpoints
- * use -1 and 1, the near and far depths from deck.gl 9.3's camera projection.
+ * use -1 and 1, the near and far depths from deck.gl's camera projection.
  * A saved scene depth can also be passed to unproject to find where an opaque object blocks it.
  * @param pixel - Position in device pixels, measured from the canvas's top left.
  * @returns RGBA with RGB already multiplied by alpha. A missed ray leaves the pixel alone.

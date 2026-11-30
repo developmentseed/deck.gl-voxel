@@ -1,42 +1,42 @@
 import { type DefaultProps, Layer, type LayerContext, type UpdateParameters } from '@deck.gl/core';
 import { type RenderPass, Texture } from '@luma.gl/core';
 import type { Model } from '@luma.gl/engine';
-import type { RaymarchVoxelLayerProps, VoxelData } from '../types.js';
 import {
   createVoxelBounds,
   destroyVoxelBounds,
   type VoxelBoundsResources,
-} from './volume-bounds.js';
+} from './bounds-overlay.js';
 import {
   DEFAULT_MAX_TEXTURE_BYTES,
   DEFAULT_TRANSFER_FUNCTION,
-  validateStyle,
-  validateVolume,
-} from './volume-input.js';
+  VOLUME_DEFAULTS,
+} from './defaults.js';
+import { validateStyle, validateVolume } from './input.js';
 import {
   createVoxelResources,
   destroyVoxelResources,
   updateTransferTexture,
   type VoxelResources,
-} from './volume-resources.js';
-import { BOUNDS_OFFSETS, createVoxelUniforms } from './volume-uniforms.js';
+} from './resources.js';
+import type { RaymarchVoxelLayerProps, VoxelData } from './types.js';
+import { BOUNDS_OFFSETS, createVoxelUniforms } from './uniforms.js';
 
 /**
  * Blend the volume over what's already drawn. The shader has already multiplied its RGB by alpha.
  * Keep existing depth because a volume pixel can combine samples from several distances.
  */
 const defaultProps: DefaultProps<RaymarchVoxelLayerProps> = {
-  coordinateSystem: 'cartesian',
-  valueRange: { type: 'array', value: [0, 1], compare: true },
-  clipBounds: { type: 'array', value: [0, 0, 0, 1, 1, 1], compare: true },
-  stepSize: 0.5,
-  maxSteps: 2048,
-  density: 1,
-  showBounds: false,
-  sampling: 'linear',
-  colorBy: 'value',
-  renderMode: 'volume',
-  isovalue: 0.5,
+  coordinateSystem: VOLUME_DEFAULTS.coordinateSystem,
+  valueRange: { type: 'array', value: VOLUME_DEFAULTS.valueRange, compare: true },
+  clipBounds: { type: 'array', value: VOLUME_DEFAULTS.clipBounds, compare: true },
+  stepSize: VOLUME_DEFAULTS.stepSize,
+  maxSteps: VOLUME_DEFAULTS.maxSteps,
+  density: VOLUME_DEFAULTS.density,
+  showBounds: VOLUME_DEFAULTS.showBounds,
+  sampling: VOLUME_DEFAULTS.sampling,
+  colorBy: VOLUME_DEFAULTS.colorBy,
+  renderMode: VOLUME_DEFAULTS.renderMode,
+  isovalue: VOLUME_DEFAULTS.isovalue,
   maxTextureBytes: DEFAULT_MAX_TEXTURE_BYTES,
   parameters: {
     depthWriteEnabled: false,
@@ -60,7 +60,6 @@ const defaultProps: DefaultProps<RaymarchVoxelLayerProps> = {
  *
  * @see https://deck.gl/docs/developer-guide/webgpu
  * @see https://deck.gl/docs/developer-guide/custom-layers/layer-lifecycle
- *
  */
 export class RaymarchVoxelLayer extends Layer<RaymarchVoxelLayerProps> {
   static override layerName = 'RaymarchVoxelLayer';
