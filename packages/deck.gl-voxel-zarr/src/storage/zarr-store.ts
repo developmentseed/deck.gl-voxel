@@ -84,7 +84,7 @@ export function createZarrStore(input: ZarrStoreInput, options: StoreOptions = {
     return first ? { signal: signals.length === 1 ? first : AbortSignal.any(signals) } : {};
   };
   const getRange = inner.getRange?.bind(inner);
-  const store: AsyncReadable = {
+  return {
     async get(path, request) {
       const settings = readOptions(request);
       settings.signal?.throwIfAborted();
@@ -100,60 +100,6 @@ export function createZarrStore(input: ZarrStoreInput, options: StoreOptions = {
             const bytes = await getRange(path, range, settings);
             settings.signal?.throwIfAborted();
             return bytes;
-          },
-        }
-      : {}),
-  };
-  return withStartShardIndexes(store, options.signal);
-}
-
-/**
- * Adapts Zarrita's suffix-only shard-index reads using each array's Zarr metadata.
- * Shared index reads use the collection signal when supplied; payloads keep their own cancellation.
- * This works with HTTP, memory and opened stores, including metadata served from a consolidated catalog.
- */
-export function withStartShardIndexes(inner: AsyncReadable, lifetime?: AbortSignal): AsyncReadable {
-  const startArrays = new Set<string>();
-  const getRange = inner.getRange?.bind(inner);
-  return {
-    async get(path, options) {
-      const bytes = await inner.get(path, options);
-      if (bytes && path.endsWith('/zarr.json')) {
-        const metadata: unknown = JSON.parse(new TextDecoder().decode(bytes));
-        if (record(metadata) && metadata.node_type === 'array' && Array.isArray(metadata.codecs)) {
-          const array = path.slice(0, -'/zarr.json'.length);
-          const atStart = metadata.codecs.some(
-            (codec: unknown) =>
-              record(codec) &&
-              codec.name === 'sharding_indexed' &&
-              record(codec.configuration) &&
-              codec.configuration.index_location === 'start',
-          );
-          if (atStart) {
-            startArrays.add(array);
-          } else {
-            startArrays.delete(array);
-          }
-        }
-      }
-      return bytes;
-    },
-    ...(getRange
-      ? {
-          getRange(path: AbsolutePath, range: RangeQuery, options?: GetOptions) {
-            const indexRead = 'suffixLength' in range;
-            let startIndex = false;
-            if (indexRead) {
-              for (const array of startArrays) {
-                if (path.startsWith(`${array}/`)) {
-                  startIndex = true;
-                  break;
-                }
-              }
-            }
-            const adapted =
-              indexRead && startIndex ? { offset: 0, length: range.suffixLength } : range;
-            return getRange(path, adapted, indexRead && lifetime ? { signal: lifetime } : options);
           },
         }
       : {}),
@@ -185,5 +131,5 @@ export async function readConsolidatedCatalog(
   };
   const store = nodes ? await withConsolidatedMetadata(cached, { format: 'v3' }) : cached;
   signal.throwIfAborted();
-  return { store: withStartShardIndexes(store, signal), nodes };
+  return { store, nodes };
 }

@@ -6,7 +6,17 @@ import {
   type ZarrVolume,
 } from 'deck.gl-voxel-zarr';
 import { IcechunkStore } from 'icechunk-js';
-import { type Chunk, get, open, registry, slice, type Array as ZarrArray } from 'zarrita';
+import {
+  type Chunk,
+  get,
+  type Location,
+  open,
+  type Readable,
+  registry,
+  root,
+  slice,
+  type Array as ZarrArray,
+} from 'zarrita';
 
 const COLLECTION = 'https://stac.dynamical.org/noaa-gfs-forecast-virtual/collection.json';
 const GROUP = 'height_above_mean_sea_level';
@@ -56,7 +66,7 @@ export async function openGfsWind(
 
   const collection: unknown = await response.json();
   const href = getIcechunkUrl(collection);
-  const store = (await IcechunkStore.open(href, { signal })).resolve(GROUP);
+  const store = root(await IcechunkStore.open(href, { signal })).resolve(GROUP);
   const [init, lead, lat, lon, height, u, v] = await Promise.all([
     readCoordinate(store, 'init_time', signal),
     readCoordinate(store, 'lead_time', signal),
@@ -220,7 +230,7 @@ function getIcechunkUrl(collection: unknown): string {
  * @throws {Error} If the coordinate does not have a supported numeric type.
  */
 async function readCoordinate(
-  group: IcechunkStore,
+  group: Location<Readable>,
   name: string,
   signal: AbortSignal,
 ): Promise<number[]> {
