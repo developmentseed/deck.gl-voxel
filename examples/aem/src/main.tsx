@@ -6,7 +6,7 @@ import {
   NativeSelectOption,
 } from '@deck.gl-voxel/example-ui/components/native-select';
 import type { CellReader, CellReaderStats } from 'deck.gl-voxel-zarr';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { BoreholeLog } from './borehole.js';
 import { BoreholePanel } from './borehole-panel.js';
@@ -48,6 +48,7 @@ function App() {
   const [mask, setMask] = useState(1023);
   const [survey, setSurvey] = useState('all');
   const [inspector, setInspector] = useState(false);
+  const closeInspector = useCallback(() => setInspector(false), []);
   const [hover, setHover] = useState<Hover>();
   const [volumeVisible, setVolumeVisible] = useState(true);
   const [backdrop, setBackdrop] = useState(true);
@@ -251,7 +252,7 @@ function App() {
       </aside>
       {inspector && viewer ? (
         <Suspense fallback={<p className="inspector-loading">Opening inspector…</p>}>
-          <ChunkInspector view={viewer} onClose={() => setInspector(false)} />
+          <ChunkInspector view={viewer} onClose={closeInspector} />
         </Suspense>
       ) : null}
       {borehole ? (

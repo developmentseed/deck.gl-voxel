@@ -145,6 +145,19 @@ async function settled(source) {
   throw new Error(`Not settled: ${JSON.stringify(source.getStats())}`);
 }
 
+function trackInstanceReads(mesh) {
+  const instances = mesh.instances;
+  let reads = 0;
+  Object.defineProperty(mesh, 'instances', {
+    configurable: true,
+    get: () => {
+      reads++;
+      return instances;
+    },
+  });
+  return () => reads;
+}
+
 test(
   'field opening limits concurrency and preserves sorted order after out-of-order reads',
   { timeout: 2000 },
@@ -569,6 +582,75 @@ test('resolution uses both horizontal cell edges when rotating a pitched view by
   }
 });
 
+test('inspector reuses mesh bounds across polls and camera changes, invalidating physical changes', async () => {
+  const fixtureData = fixture();
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: [fixtureData.fields[0]],
+    binCount: 10,
+    valueRange: [0, 1],
+    fetch: fixtureData.fetch,
+  });
+  try {
+    const view = { width: 600, height: 500, longitude: 0, latitude: 0, zoom: 15 };
+    source.updateView(new WebMercatorViewport(view), 20);
+    await settled(source);
+    const { mesh } = source.getTiles()[0];
+    const instanceReads = trackInstanceReads(mesh);
+    const initial = source.getDebugState();
+    assert.ok(initial);
+    const firstReads = instanceReads();
+    assert.deepEqual(source.getDebugState(), initial);
+    assert.equal(instanceReads(), firstReads, 'polling must not scan unchanged mesh runs');
+
+    source.updateView(new WebMercatorViewport({ ...view, bearing: 5 }), 20);
+    await settled(source);
+    const panned = source.getDebugState();
+    assert.notDeepEqual(panned.volumeToClip, initial.volumeToClip);
+    assert.deepEqual(panned.geometry, initial.geometry);
+    assert.equal(
+      instanceReads(),
+      firstReads,
+      'moving the camera must reuse mesh contribution bounds',
+    );
+
+    const { grid } = mesh;
+    const x1 = grid.origin[0] + grid.spacing[0] * grid.dimensions[0];
+    const y1 = grid.origin[1] + grid.spacing[1] * grid.dimensions[1];
+    const clip = [
+      Math.min(grid.origin[0], x1),
+      Math.min(grid.origin[1], y1),
+      2,
+      Math.max(grid.origin[0], x1),
+      Math.max(grid.origin[1], y1),
+      3,
+    ];
+    const clipped = source.getDebugState(clip);
+    assert.notDeepEqual(clipped.geometry, panned.geometry);
+    const clippedReads = instanceReads();
+    assert.deepEqual(source.getDebugState([...clip]), clipped);
+    assert.equal(
+      instanceReads(),
+      clippedReads,
+      'equivalent clip values must reuse contribution bounds',
+    );
+    clip[2] = 2.5;
+    assert.notDeepEqual(source.getDebugState(clip).geometry, clipped.geometry);
+    const changedClipReads = instanceReads();
+    assert.deepEqual(source.getDebugState(), panned, 'removing clipping restores uncut bounds');
+    assert.equal(instanceReads(), changedClipReads, 'clipping must preserve cached uncut bounds');
+
+    source.updateView(new WebMercatorViewport({ ...view, bearing: 5 }), 10);
+    await settled(source);
+    const stretched = source.getDebugState();
+    assert.notDeepEqual(stretched.geometry, panned.geometry);
+    const stretchedReads = instanceReads();
+    assert.deepEqual(source.getDebugState(), stretched);
+    assert.equal(instanceReads(), stretchedReads);
+  } finally {
+    source.dispose();
+  }
+});
+
 test('inspector reports clipped displayed envelopes without changing cached source tiles', async () => {
   const fixtureData = fixture();
   const source = await openZarrCellReader('https://fixture.test/', {
@@ -682,6 +764,7 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
     const tiles = source.getTiles();
     assert.equal(tiles.length, 1);
     assert.equal(tiles[0].levelIndex, 1);
+    const instanceReads = trackInstanceReads(tiles[0].mesh);
     const grid = tiles[0].mesh.grid;
     const x0 = Math.min(grid.origin[0], grid.origin[0] + grid.spacing[0] * grid.dimensions[0]);
     const y0 = Math.min(grid.origin[1], grid.origin[1] + grid.spacing[1] * grid.dimensions[1]);
@@ -701,6 +784,13 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
     const before = source.getDebugState();
     const clipped = source.getDebugState(clip);
     assert.ok(before && clipped);
+    const clippedReads = instanceReads();
+    assert.deepEqual(source.getDebugState([...clip]), clipped);
+    assert.equal(
+      instanceReads(),
+      clippedReads,
+      'polling during refinement must reuse both clipped and uncut contribution bounds',
+    );
     const pending = before.chunks.filter((chunk) => chunk.id.endsWith(' pending'));
     const clippedPending = clipped.chunks.filter((chunk) => chunk.id.endsWith(' pending'));
     const displayed = clipped.chunks.filter((chunk) => chunk.id.endsWith(' displayed'));

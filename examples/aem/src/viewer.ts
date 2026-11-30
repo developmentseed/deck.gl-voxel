@@ -354,6 +354,7 @@ export class AemViewer implements ChunkInspectorView {
         new ZarrVoxelLayer({
           id: 'aem-cells',
           renderMode: 'cells',
+          pickable: false,
           source: this.options.source,
           sourceOptions: {
             field: 'coarse_fraction',
