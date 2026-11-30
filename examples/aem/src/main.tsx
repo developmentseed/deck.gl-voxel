@@ -49,7 +49,6 @@ function App() {
   const [survey, setSurvey] = useState('all');
   const [inspector, setInspector] = useState(false);
   const [hover, setHover] = useState<Hover>();
-  const [depth, setDepth] = useState(0);
   const [volumeVisible, setVolumeVisible] = useState(true);
   const [backdrop, setBackdrop] = useState(true);
   const [flights, setFlights] = useState(false);
@@ -125,10 +124,6 @@ function App() {
       });
     return () => controller.abort();
   }, [viewer, flights, logs, survey]);
-  const changeDepth = (value: number) => {
-    setDepth(value);
-    viewer?.setDepth(value);
-  };
   return (
     <>
       <aside className={`controls${borehole ? ' details-open' : ''}`} aria-label="AEM controls">
@@ -183,25 +178,7 @@ function App() {
             </Label>
           ))}
         </fieldset>
-        <Label htmlFor="depth">Focus below ground: {depth} m</Label>
-        <input
-          id="depth"
-          aria-label="Focus below ground in meters"
-          type="range"
-          min="0"
-          max="500"
-          step="5"
-          value={depth}
-          onChange={(event) => changeDepth(Number(event.target.value))}
-        />
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            viewer?.setView({ ...INITIAL_VIEW });
-            changeDepth(0);
-          }}
-        >
+        <Button variant="outline" size="sm" onClick={() => viewer?.setView({ ...INITIAL_VIEW })}>
           Reset view
         </Button>
         <Button variant="outline" size="sm" onClick={() => setVolumeVisible((visible) => !visible)}>

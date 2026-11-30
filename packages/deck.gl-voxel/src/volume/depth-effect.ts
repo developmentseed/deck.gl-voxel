@@ -7,7 +7,7 @@ import {
   type Viewport,
 } from '@deck.gl/core';
 import { type Device, type Framebuffer, type Parameters, Texture } from '@luma.gl/core';
-import { RaymarchVoxelLayer } from './rendering/raymarch-layer.js';
+import { RaymarchVoxelLayer } from './layer.js';
 import type { VoxelDepthSource } from './types.js';
 
 /** Each pixel needs four bytes for depth and four for color. */

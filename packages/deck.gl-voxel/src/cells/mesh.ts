@@ -1,18 +1,6 @@
-import { type CellGrid, cellValue } from './cell-grid.js';
-
-/**
- * Merged vertical runs with immutable input arrays that remain owned by the caller.
- * Each run stores [xOffset, yOffset, zStart, zEnd, ground, bin, elevationScale, reserved].
- * XY offsets are relative to the grid origin. Z ends and ground are physical meters.
- * The renderer converts each run to a cuboid. Count is the number of runs, not native samples.
- */
-export interface CellMesh {
-  readonly grid: CellGrid;
-  readonly instances: Float32Array;
-  readonly count: number;
-  readonly bytes: number;
-  readonly binCount: number;
-}
+import { cellValue } from './grid.js';
+import { CELL_RUN_OFFSETS, CELL_RUN_STRIDE } from './run-layout.js';
+import type { CellGrid, CellMesh } from './types.js';
 
 /** Splits expensive preparation into short tasks, including a fallback for browsers without scheduler.yield. */
 async function yieldTask(): Promise<void> {
@@ -60,30 +48,32 @@ export async function prepareCellMesh(
     throw new Error('Invalid opaque cell grid or display bins.');
   }
   const blocks: Float32Array[] = [];
-  const blockSize = 8192 * 8;
+  const blockSize = 8192 * CELL_RUN_STRIDE;
   let block = new Float32Array(blockSize),
     used = 0,
     count = 0;
-  const push = (x: number, y: number, start: number, end: number, ground: number, bin: number) => {
+  const appendRun = (
+    x: number,
+    y: number,
+    start: number,
+    end: number,
+    ground: number,
+    bin: number,
+  ) => {
     if (used === block.length) {
       blocks.push(block);
       block = new Float32Array(blockSize);
       used = 0;
     }
-    block.set(
-      [
-        x * grid.spacing[0],
-        y * grid.spacing[1],
-        grid.origin[2] + start * grid.spacing[2],
-        grid.origin[2] + end * grid.spacing[2],
-        ground,
-        bin,
-        grid.elevationScales[y] ?? 0,
-        0,
-      ],
-      used,
-    );
-    used += 8;
+    block[used + CELL_RUN_OFFSETS.x] = x * grid.spacing[0];
+    block[used + CELL_RUN_OFFSETS.y] = y * grid.spacing[1];
+    block[used + CELL_RUN_OFFSETS.zStart] = grid.origin[2] + start * grid.spacing[2];
+    block[used + CELL_RUN_OFFSETS.zEnd] = grid.origin[2] + end * grid.spacing[2];
+    block[used + CELL_RUN_OFFSETS.ground] = ground;
+    block[used + CELL_RUN_OFFSETS.bin] = bin;
+    block[used + CELL_RUN_OFFSETS.elevationScale] = grid.elevationScales[y] ?? 0;
+    block[used + CELL_RUN_OFFSETS.reserved] = 0;
+    used += CELL_RUN_STRIDE;
     count++;
   };
   let deadline = performance.now() + 8;
@@ -109,7 +99,7 @@ export async function prepareCellMesh(
           : -1;
         if (bin !== previous) {
           if (previous >= 0) {
-            push(x, y, start, z, ground, previous);
+            appendRun(x, y, start, z, ground, previous);
           }
           previous = bin;
           start = z;
@@ -121,7 +111,7 @@ export async function prepareCellMesh(
       deadline = performance.now() + 8;
     }
   }
-  const instances = new Float32Array(count * 8);
+  const instances = new Float32Array(count * CELL_RUN_STRIDE);
   let offset = 0;
   for (const entry of blocks) {
     instances.set(entry, offset);

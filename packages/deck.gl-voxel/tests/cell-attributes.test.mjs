@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { prepareCellAttributes } from '../dist/cells/attributes.js';
 import { cellValue, prepareCellMesh } from '../dist/index.js';
-import { prepareCellAttributes } from '../dist/rendering/cell-attributes.js';
 
 function grid(overrides = {}) {
   return {

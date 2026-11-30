@@ -1,27 +1,25 @@
 import type { Viewport } from '@deck.gl/core';
 import { Matrix4 } from '@math.gl/core';
-import { getExtent, getVoxelVolumeToCommon } from '../geometry/coordinates.js';
-import type { RaymarchVoxelLayerProps } from '../types.js';
+import { getExtent, getVoxelVolumeToCommon } from './coordinates.js';
+import { VOLUME_DEFAULTS } from './defaults.js';
+import type { RaymarchVoxelLayerProps } from './types.js';
 
 /**
- * Where to write each group of settings in the Float32Array. Each index steps four bytes.
- * WGSL can leave gaps between fields to keep them aligned in GPU memory. Match the indices
- * to the VoxelUniforms struct so the shader reads each setting from the right place.
+ * Float32 indices matching the field alignment in the WGSL VoxelUniforms struct.
  * @see https://www.w3.org/TR/WGSL/#alignment-and-size
  */
 const OFFSETS = {
   clipToVolume: 0,
   viewport: 16,
   dimensions: 20,
-  extent: 24,
-  clipMin: 28,
-  clipMax: 32,
-  valueRange: 36,
-  stepSize: 40,
-  renderMode: 44,
-  volumeToView: 48,
-  normalToView: 64,
-  volumeToOpacity: 80,
+  clipMin: 24,
+  clipMax: 28,
+  valueRange: 32,
+  stepSize: 36,
+  renderMode: 40,
+  volumeToView: 44,
+  normalToView: 60,
+  volumeToOpacity: 76,
 } as const;
 
 /** Codes for coloring by data value (0) or position on X, Y or Z (1 to 3). */
@@ -30,8 +28,8 @@ const COLOR_COORDINATES = { value: 0, x: 1, y: 2, z: 3 } as const;
 /** The numbers the pixel shader uses to select a render mode. */
 const RENDER_MODES = { volume: 0, isosurface: 1 } as const;
 
-/** Buffer size in bytes for four 64-byte matrices and eight 16-byte groups. Includes padding. */
-export const VOXEL_UNIFORM_BYTES = (4 * 16 + 8 * 4) * Float32Array.BYTES_PER_ELEMENT;
+/** Buffer size for four 64-byte matrices and seven 16-byte groups, including WGSL padding. */
+export const VOXEL_UNIFORM_BYTES = (4 * 16 + 7 * 4) * Float32Array.BYTES_PER_ELEMENT;
 
 /** Float32 offsets for the fields in OutlineUniforms in WGSL. */
 export const BOUNDS_OFFSETS = {
@@ -46,25 +44,16 @@ export const BOUNDS_OFFSETS = {
 export const BOUNDS_UNIFORM_BYTES = (16 + 4 + 4) * Float32Array.BYTES_PER_ELEMENT;
 
 /**
- * Writes camera, sampling and style settings into the array the shader reads.
- * The camera applies two steps. The view matrix makes positions relative to the camera.
- * The projection matrix then takes those positions toward the screen. With perspective,
- * it makes farther objects appear smaller.
- * Invert the combined transform so the shader can work backward from a screen pixel
- * to the near and far points of a line through the grid.
- * For lighting, invert the volume-to-view matrix and swap its rows and columns
- * (the inverse transpose). This keeps the surface normal perpendicular to the surface
- * even when the grid or display is stretched more along one axis than another.
- * The outline uses the same projection as the volume, in the forward direction.
- * Its camera setting holds either a point (w = 1) or a direction (w = 0) in grid coordinates.
- * Absorption follows model scale and shear; map projection and zoom do not change its reference distance.
+ * Packs validated camera and style settings for the raymarch and bounds shaders.
+ * The inverse camera transform reconstructs rays in normalized grid coordinates.
+ * Normals use the inverse transpose to stay perpendicular after nonuniform scaling.
+ * Opacity distances include model scale and shear, but exclude map projection and camera zoom.
+ * Bounds use a camera point (w = 1) for perspective and a direction (w = 0) for orthographic views.
  *
- * @param props - Validated layer options.
- * @param viewport - Active deck.gl viewport.
- * @param canvasSize - Width and height of the canvas's drawing buffer, in actual pixels it draws.
- * @param pixelRatio - Drawing pixels per CSS pixel. At 2, a 400 CSS-pixel view draws 800 pixels across.
- * @param hasDepth - Whether a texture with the depth of opaque objects is available to the shader.
- * @returns Volume settings and, when enabled, wireframe settings for the same transform.
+ * @param canvasSize - Full drawing-buffer width and height in device pixels.
+ * @param pixelRatio - Device pixels per CSS pixel.
+ * @param hasDepth - Whether scene depth is available for this view.
+ * @returns Packed volume settings, with bounds settings included when showBounds is enabled.
  * @throws {Error} If the camera transform can't be inverted or the settings overflow float32.
  * @see https://pbr-book.org/4ed/Geometry_and_Transformations/Applying_Transformations#Normals
  */
@@ -77,7 +66,7 @@ export function createVoxelUniforms(
 ): { volume: Float32Array; bounds: Float32Array | undefined } {
   const values = new Float32Array(VOXEL_UNIFORM_BYTES / Float32Array.BYTES_PER_ELEMENT);
   const spacing = props.volume.spacing ?? [1, 1, 1];
-  const clip = props.clipBounds ?? [0, 0, 0, 1, 1, 1];
+  const clip = props.clipBounds ?? VOLUME_DEFAULTS.clipBounds;
   const opacityUnitDistance = props.opacityUnitDistance ?? Math.min(...spacing.map(Math.abs));
 
   const volumeToView = new Matrix4(viewport.viewMatrix).multiplyRight(
@@ -96,7 +85,7 @@ export function createVoxelUniforms(
   if (props.showBounds) {
     bounds = new Float32Array(BOUNDS_UNIFORM_BYTES / Float32Array.BYTES_PER_ELEMENT);
     bounds.set(volumeToClip, BOUNDS_OFFSETS.volumeToClip);
-    /** Perspective clip W is minus view Z; orthographic clip W remains one. */
+    // Perspective clip W is minus view Z; orthographic clip W remains one.
     const perspective = viewport.projectionMatrix[15] === 0;
     const camera = perspective
       ? viewToVolume.transformAsPoint([0, 0, 0])
@@ -129,26 +118,36 @@ export function createVoxelUniforms(
     OFFSETS.viewport,
   );
 
-  values.set([...props.volume.dimensions, props.maxSteps ?? 2048], OFFSETS.dimensions);
-  values.set([...getExtent(props.volume), opacityUnitDistance], OFFSETS.extent);
+  values.set(
+    [...props.volume.dimensions, props.maxSteps ?? VOLUME_DEFAULTS.maxSteps],
+    OFFSETS.dimensions,
+  );
   values.set([clip[0], clip[1], clip[2], 0], OFFSETS.clipMin);
   values.set([clip[3], clip[4], clip[5], 0], OFFSETS.clipMax);
 
   values.set(
-    [...(props.valueRange ?? [0, 1]), props.density ?? 1, props.opacity ?? 1],
+    [
+      ...(props.valueRange ?? VOLUME_DEFAULTS.valueRange),
+      props.density ?? VOLUME_DEFAULTS.density,
+      props.opacity ?? VOLUME_DEFAULTS.opacity,
+    ],
     OFFSETS.valueRange,
   );
   values.set(
     [
-      props.stepSize ?? 0.5,
+      props.stepSize ?? VOLUME_DEFAULTS.stepSize,
       props.sampling === 'nearest' ? 1 : 0,
       hasDepth ? 1 : 0,
-      COLOR_COORDINATES[props.colorBy ?? 'value'],
+      COLOR_COORDINATES[props.colorBy ?? VOLUME_DEFAULTS.colorBy],
     ],
     OFFSETS.stepSize,
   );
   values.set(
-    [RENDER_MODES[props.renderMode ?? 'volume'], props.isovalue ?? 0.5],
+    [
+      RENDER_MODES[props.renderMode ?? VOLUME_DEFAULTS.renderMode],
+      props.isovalue ?? VOLUME_DEFAULTS.isovalue,
+      opacityUnitDistance,
+    ],
     OFFSETS.renderMode,
   );
 

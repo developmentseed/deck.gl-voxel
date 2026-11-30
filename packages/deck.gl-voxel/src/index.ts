@@ -1,31 +1,18 @@
-export { type CellGrid, cellValue } from './data/cell-grid.js';
-export { type CellMesh, prepareCellMesh } from './data/cell-mesh.js';
-export {
-  type CellClipBounds,
-  cellClipBoundsFromFractions,
-  getCellMeshBounds,
-} from './geometry/cell-bounds.js';
-export {
-  type CellHit,
-  type CellPickingRay,
-  getCellPickingRay,
-  pickCellCollection,
-  pickCellMesh,
-} from './geometry/cell-picking.js';
-export {
-  displayElevation,
-  getVoxelVolumeToCommon,
-  physicalElevation,
-} from './geometry/coordinates.js';
+export { cellClipBoundsFromFractions, getCellMeshBounds } from './cells/bounds.js';
+export { displayElevation, physicalElevation } from './cells/elevation.js';
+export { cellValue } from './cells/grid.js';
+export { prepareCellMesh } from './cells/mesh.js';
+export { getCellPickingRay, pickCellCollection, pickCellMesh } from './cells/picking.js';
 export type {
-  NormalizedClipBounds,
-  RaymarchVoxelLayerProps,
-  Vector3,
+  CellClipBounds,
+  CellGrid,
+  CellHit,
+  CellMesh,
+  CellPickingRay,
   VoxelCellLayerProps,
-  VoxelData,
-  VoxelDepthSource,
-  VoxelGeometry,
-  VoxelLayerProps,
-} from './types.js';
-export { VoxelDepthEffect, type VoxelDepthEffectProps } from './voxel-depth-effect.js';
+} from './cells/types.js';
+export type { NormalizedClipBounds, Vector3, VoxelGeometry, VoxelLayerProps } from './types.js';
+export { getVoxelVolumeToCommon } from './volume/coordinates.js';
+export { VoxelDepthEffect, type VoxelDepthEffectProps } from './volume/depth-effect.js';
+export type { RaymarchVoxelLayerProps, VoxelData, VoxelDepthSource } from './volume/types.js';
 export { VoxelLayer } from './voxel-layer.js';

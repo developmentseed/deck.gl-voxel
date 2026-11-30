@@ -1,43 +1,40 @@
 import { Buffer, type Device, Texture } from '@luma.gl/core';
 import { Model } from '@luma.gl/engine';
-import type { RaymarchVoxelLayerProps, VoxelData } from '../types.js';
-import { voxelShader } from './shaders/voxel.wgsl.js';
-import { packVolume } from './volume-input.js';
-import { VOXEL_UNIFORM_BYTES } from './volume-uniforms.js';
+import { packVolume } from './input.js';
+import { voxelShader } from './shaders/raymarch.wgsl.js';
+import type { RaymarchVoxelLayerProps, VoxelData } from './types.js';
+import { VOXEL_UNIFORM_BYTES } from './uniforms.js';
 
-/** GPU objects owned by one VoxelLayer instance. */
+/** GPU objects owned by one raymarch renderer. Input arrays remain caller-owned. */
 export interface VoxelResources {
-  /** luma.gl's draw object. It holds the shader and the GPU data the shader reads. */
+  /** Draw pipeline and resource bindings. */
   readonly model: Model;
 
-  /** A uniform buffer holds settings that stay the same for every pixel in this draw. */
+  /** Per-draw camera and style settings. */
   readonly uniforms: Buffer;
 
-  /** GPU array indexed by [x, y, z]. Each cell has a float32 value and a valid-data flag. */
+  /** Scalar values and validity flags packed in an rg32float 3D texture. */
   readonly volume: Texture;
 
   /** Reference to the caller's grid. A new object tells the layer to upload again. */
   readonly volumeData: VoxelData;
 
-  /** GPU copy of transferData. Each horizontal pixel holds one RGBA group. */
+  /** RGBA transfer-function texture, replaced when its entry count changes. */
   transfer: Texture;
 
-  /** Reference to the last Uint8Array uploaded, so the layer can spot a new array. */
+  /** Last uploaded color table, compared by identity to detect changes. */
   transferData: Uint8Array;
 
-  /** A dummy depth texture. WebGPU still expects something in that shader slot every draw. */
+  /** Placeholder binding used while scene depth is unavailable. */
   readonly emptyDepth: Texture;
 }
 
 /**
- * Creates the GPU objects for drawing one volume and uploads its textures.
- * The model connects the shader to its inputs. The binding group and slot numbers
- * must match the `@group` and `@binding` declarations in the WGSL shader.
- * Frees any objects already created if a later step fails.
+ * Allocates and uploads one volume, releasing partial allocations if setup fails.
+ * Binding groups and slots must match the WGSL @group and @binding declarations.
  *
- * @param device - The layer's WebGPU device.
  * @param props - Validated volume and layer identifier.
- * @param transferFunction - Flat Uint8Array with four bytes per color and opacity entry.
+ * @param transferFunction - RGBA bytes defining color and opacity by data value.
  * @returns Owned resources; release them with {@link destroyVoxelResources}.
  * @throws {Error} If a GPU object cannot be allocated or uploaded.
  */
@@ -128,13 +125,11 @@ export function createVoxelResources(
 }
 
 /**
- * Copies new RGBA bytes from JavaScript to the GPU. If the array still has the
- * same number of groups of four bytes, overwrite the existing texture. A different
- * count needs a different texture width, so create a replacement.
+ * Uploads a color table, reusing the texture when its entry count is unchanged.
+ * A resized table is rebound before the old texture is released.
  *
- * @param device - Device owning the resources.
  * @param resources - The layer's GPU objects, updated in place.
- * @param transferFunction - New Uint8Array of [red, green, blue, alpha] groups.
+ * @param transferFunction - New color table retained by identity after upload.
  * @param id - Label for the replacement texture if the entry count changes.
  * @throws {Error} If texture allocation or upload fails.
  */
@@ -167,9 +162,8 @@ export function updateTransferTexture(
 }
 
 /**
- * Frees the GPU objects allocated for the layer. Callers still own their input arrays and depth.
- *
- * @param resources - Objects allocated by {@link createVoxelResources}.
+ * Frees the GPU objects from {@link createVoxelResources}.
+ * Input arrays and scene depth belong to their suppliers.
  */
 export function destroyVoxelResources(resources: VoxelResources): void {
   resources.model.destroy();
@@ -180,16 +174,8 @@ export function destroyVoxelResources(resources: VoxelResources): void {
 }
 
 /**
- * Copies RGBA groups into a 2D GPU texture with a height of one pixel.
- * With 256 entries the texture is 256 pixels wide and 1 pixel tall. The shader
- * reads a color by its X index and always uses Y = 0. The `rgba8unorm` format stores bytes
- * from 0 to 255 and gives the shader values from 0 to 1. Frees the texture if upload fails.
- *
- * @param device - WebGPU device receiving the texture.
- * @param id - Owning layer identifier.
- * @param values - Four bytes per pixel in red, green, blue and alpha order.
- * @returns The texture containing the uploaded bytes. The caller owns it.
- * @throws {Error} If allocation or upload fails.
+ * Creates a one-row RGBA8 texture with one texel per color-table entry.
+ * The caller owns a successful allocation. Upload failures destroy it before rethrowing.
  */
 function createTransferTexture(device: Device, id: string, values: Uint8Array): Texture {
   const width = values.length / 4;

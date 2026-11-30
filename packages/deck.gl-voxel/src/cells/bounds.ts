@@ -1,9 +1,38 @@
-import type { CellMesh } from '../data/cell-mesh.js';
 import type { NormalizedClipBounds, Vector3, VoxelGeometry } from '../types.js';
-import { displayElevation } from './coordinates.js';
+import { displayElevation } from './elevation.js';
+import { CELL_RUN_OFFSETS, CELL_RUN_STRIDE } from './run-layout.js';
+import type { CellClipBounds, CellMesh } from './types.js';
 
-/** Kept common-space X/Y and physical-meter Z bounds, ordered min XYZ then max XYZ. Unbounded axes may use infinities. */
-export type CellClipBounds = readonly [number, number, number, number, number, number];
+/** Mutable common-XY, physical-meter-Z bounds reused while scanning cell runs. */
+export type CellRunBounds = [number, number, number, number, number, number];
+
+/**
+ * Writes common-space XY and physical-meter Z bounds into target without allocating per run.
+ * A false return leaves empty clipped bounds in target; callers must ignore them.
+ * @returns Whether all three written intervals have positive length.
+ */
+export function writeClippedCellRunBounds(
+  mesh: CellMesh,
+  run: number,
+  target: CellRunBounds,
+  clipBounds?: CellClipBounds,
+): boolean {
+  const { grid, instances } = mesh;
+  const offset = run * CELL_RUN_STRIDE;
+  const x = grid.origin[0] + (instances[offset + CELL_RUN_OFFSETS.x] ?? 0);
+  const y = grid.origin[1] + (instances[offset + CELL_RUN_OFFSETS.y] ?? 0);
+  const endX = x + grid.spacing[0];
+  const endY = y + grid.spacing[1];
+  const zStart = instances[offset + CELL_RUN_OFFSETS.zStart] ?? 0;
+  const zEnd = instances[offset + CELL_RUN_OFFSETS.zEnd] ?? 0;
+  target[0] = Math.max(Math.min(x, endX), clipBounds?.[0] ?? -Infinity);
+  target[1] = Math.max(Math.min(y, endY), clipBounds?.[1] ?? -Infinity);
+  target[2] = Math.max(Math.min(zStart, zEnd), clipBounds?.[2] ?? -Infinity);
+  target[3] = Math.min(Math.max(x, endX), clipBounds?.[3] ?? Infinity);
+  target[4] = Math.min(Math.max(y, endY), clipBounds?.[4] ?? Infinity);
+  target[5] = Math.min(Math.max(zStart, zEnd), clipBounds?.[5] ?? Infinity);
+  return target[0] < target[3] && target[1] < target[4] && target[2] < target[5];
+}
 
 /**
  * Converts normalized grid fractions to the physicalClipBounds used by VoxelLayer in cells mode.
@@ -84,36 +113,41 @@ export function getCellMeshBounds(
     lowY = clipBounds ? Infinity : gridLowY,
     highX = clipBounds ? -Infinity : gridHighX,
     highY = clipBounds ? -Infinity : gridHighY;
-  for (let i = 0; i < instances.length; i += 8) {
-    const physicalLow = Math.min(instances[i + 2] ?? 0, instances[i + 3] ?? 0),
-      physicalHigh = Math.max(instances[i + 2] ?? 0, instances[i + 3] ?? 0);
-    const cut0 = zRange ? grid.origin[2] + zRange[0] * grid.spacing[2] : -Infinity,
-      cut1 = zRange ? grid.origin[2] + zRange[1] * grid.spacing[2] : Infinity;
-    const keptLow = Math.max(physicalLow, Math.min(cut0, cut1), clipBounds?.[2] ?? -Infinity),
-      keptHigh = Math.min(physicalHigh, Math.max(cut0, cut1), clipBounds?.[5] ?? Infinity);
+  const runBounds: CellRunBounds = [0, 0, 0, 0, 0, 0];
+  const cut0 = zRange ? grid.origin[2] + zRange[0] * grid.spacing[2] : -Infinity,
+    cut1 = zRange ? grid.origin[2] + zRange[1] * grid.spacing[2] : Infinity;
+  for (let i = 0; i < instances.length; i += CELL_RUN_STRIDE) {
+    let physicalLow: number, physicalHigh: number;
+    if (clipBounds) {
+      if (!writeClippedCellRunBounds(mesh, i / CELL_RUN_STRIDE, runBounds, clipBounds)) {
+        continue;
+      }
+      physicalLow = runBounds[2];
+      physicalHigh = runBounds[5];
+    } else {
+      // Unclipped bounds retain the full grid footprint, so only run heights need scanning.
+      const zStart = instances[i + CELL_RUN_OFFSETS.zStart] ?? 0;
+      const zEnd = instances[i + CELL_RUN_OFFSETS.zEnd] ?? 0;
+      physicalLow = Math.min(zStart, zEnd);
+      physicalHigh = Math.max(zStart, zEnd);
+    }
+    const keptLow = Math.max(physicalLow, Math.min(cut0, cut1)),
+      keptHigh = Math.min(physicalHigh, Math.max(cut0, cut1));
     if (keptLow >= keptHigh) {
       continue;
     }
     if (clipBounds) {
-      const x = grid.origin[0] + (instances[i] ?? 0),
-        y = grid.origin[1] + (instances[i + 1] ?? 0),
-        endX = x + grid.spacing[0],
-        endY = y + grid.spacing[1],
-        keptLowX = Math.max(Math.min(x, endX), clipBounds[0]),
-        keptLowY = Math.max(Math.min(y, endY), clipBounds[1]),
-        keptHighX = Math.min(Math.max(x, endX), clipBounds[3]),
-        keptHighY = Math.min(Math.max(y, endY), clipBounds[4]);
-      if (keptLowX >= keptHighX || keptLowY >= keptHighY) {
-        continue;
-      }
-      lowX = Math.min(lowX, keptLowX);
-      lowY = Math.min(lowY, keptLowY);
-      highX = Math.max(highX, keptHighX);
-      highY = Math.max(highY, keptHighY);
+      lowX = Math.min(lowX, runBounds[0]);
+      lowY = Math.min(lowY, runBounds[1]);
+      highX = Math.max(highX, runBounds[3]);
+      highY = Math.max(highY, runBounds[4]);
     }
     const a =
-        displayElevation(keptLow, instances[i + 4] ?? 0, exaggeration) * (instances[i + 6] ?? 1),
-      b = displayElevation(keptHigh, instances[i + 4] ?? 0, exaggeration) * (instances[i + 6] ?? 1);
+        displayElevation(keptLow, instances[i + CELL_RUN_OFFSETS.ground] ?? 0, exaggeration) *
+        (instances[i + CELL_RUN_OFFSETS.elevationScale] ?? 1),
+      b =
+        displayElevation(keptHigh, instances[i + CELL_RUN_OFFSETS.ground] ?? 0, exaggeration) *
+        (instances[i + CELL_RUN_OFFSETS.elevationScale] ?? 1);
     low = Math.min(low, a, b);
     high = Math.max(high, a, b);
   }

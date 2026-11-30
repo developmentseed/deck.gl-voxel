@@ -1,16 +1,8 @@
 import type { LayerProps, Viewport } from '@deck.gl/core';
 import { Matrix4 } from '@math.gl/core';
-import type { Vector3, VoxelData, VoxelGeometry } from '../types.js';
-
-/** Physical elevation to display elevation. Local ground remains fixed. */
-export function displayElevation(physical: number, ground: number, exaggeration = 1): number {
-  return ground + exaggeration * (physical - ground);
-}
-
-/** Inverse of {@link displayElevation}; useful for physical-value tooltips. */
-export function physicalElevation(display: number, ground: number, exaggeration = 1): number {
-  return ground + (display - ground) / exaggeration;
-}
+import type { Vector3, VoxelGeometry } from '../types.js';
+import { VOLUME_DEFAULTS } from './defaults.js';
+import type { VoxelData } from './types.js';
 
 /**
  * Multiplies cell counts by spacing to get the full grid size along each axis.
@@ -53,7 +45,7 @@ export function getVoxelVolumeToCommon(
 
   const matrix = new Matrix4();
   const coordinateOrigin = props.coordinateOrigin ?? [0, 0, 0];
-  const coordinateSystem = props.coordinateSystem ?? 'cartesian';
+  const coordinateSystem = props.coordinateSystem ?? VOLUME_DEFAULTS.coordinateSystem;
 
   if (coordinateSystem === 'meter-offsets') {
     if (!viewport.isGeospatial) {

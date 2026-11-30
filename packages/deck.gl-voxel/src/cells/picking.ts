@@ -1,17 +1,11 @@
 import type { Viewport } from '@deck.gl/core';
 import { Matrix4 } from '@math.gl/core';
-import { cellValue } from '../data/cell-grid.js';
-import type { CellMesh } from '../data/cell-mesh.js';
 import type { Vector3 } from '../types.js';
-import type { CellClipBounds } from './cell-bounds.js';
-import { displayElevation, physicalElevation } from './coordinates.js';
-
-/** A line in displayed common coordinates, starting at the camera's near plane. */
-export interface CellPickingRay {
-  readonly origin: Vector3;
-  /** Vector from the near plane to the far plane. Its length is not normalized. */
-  readonly direction: Vector3;
-}
+import { type CellRunBounds, writeClippedCellRunBounds } from './bounds.js';
+import { displayElevation, physicalElevation } from './elevation.js';
+import { cellValue } from './grid.js';
+import { CELL_RUN_OFFSETS, CELL_RUN_STRIDE } from './run-layout.js';
+import type { CellClipBounds, CellHit, CellMesh, CellPickingRay } from './types.js';
 
 /**
  * Converts a pointer position into the ray used by cell picking.
@@ -101,19 +95,6 @@ export function pickCellCollection<
   return nearest;
 }
 
-/** Nearest displayed opaque hit, in the same common coordinates as the camera ray. */
-export interface CellHit {
-  /** Parameter t in origin + t * direction. It is a length only when direction is normalized. */
-  readonly rayParameter: number;
-  readonly value: number;
-  /** Hit elevation in physical meters, before ground-relative height stretching. */
-  readonly physicalZ: number;
-  /** Ground elevation in physical meters. */
-  readonly groundZ: number;
-  readonly position: Vector3;
-  readonly index: Vector3;
-}
-
 /**
  * Picks the nearest cuboid surface using the renderer's bins, ground transform and native mask.
  * A ray starting inside a kept cuboid hits its exit face. The camera's near plane does not add a surface.
@@ -131,32 +112,28 @@ export function pickCellMesh(
   const { grid, instances } = mesh;
   let nearestRayParameter = Number.POSITIVE_INFINITY,
     hit: CellHit | undefined;
-  for (let i = 0; i < instances.length; i += 8) {
-    const x = instances[i] ?? 0,
-      y = instances[i + 1] ?? 0,
-      ground = instances[i + 4] ?? 0;
-    if (!(visibleBins & (1 << (instances[i + 5] ?? 0)))) {
+  const runBounds: CellRunBounds = [0, 0, 0, 0, 0, 0];
+  for (let i = 0; i < instances.length; i += CELL_RUN_STRIDE) {
+    const x = instances[i + CELL_RUN_OFFSETS.x] ?? 0,
+      y = instances[i + CELL_RUN_OFFSETS.y] ?? 0,
+      ground = instances[i + CELL_RUN_OFFSETS.ground] ?? 0;
+    if (!(visibleBins & (1 << (instances[i + CELL_RUN_OFFSETS.bin] ?? 0)))) {
       continue;
     }
-    const scale = instances[i + 6] ?? 1;
-    const z0 = displayElevation(instances[i + 2] ?? 0, ground, exaggeration) * scale;
-    const z1 = displayElevation(instances[i + 3] ?? 0, ground, exaggeration) * scale;
-    const a: Vector3 = [grid.origin[0] + x, grid.origin[1] + y, z0];
-    const b: Vector3 = [a[0] + grid.spacing[0], a[1] + grid.spacing[1], z1];
+    if (!writeClippedCellRunBounds(mesh, i / CELL_RUN_STRIDE, runBounds, clipBounds)) {
+      continue;
+    }
+    const scale = instances[i + CELL_RUN_OFFSETS.elevationScale] ?? 1;
     let entryRayParameter = 0,
       exitRayParameter = Infinity,
       inside = true;
     for (const axis of [0, 1, 2] as const) {
-      const clipLow =
-        axis === 2 && clipBounds
-          ? displayElevation(clipBounds[2], ground, exaggeration) * scale
-          : (clipBounds?.[axis] ?? -Infinity);
-      const clipHigh =
-        axis === 2 && clipBounds
-          ? displayElevation(clipBounds[5], ground, exaggeration) * scale
-          : (clipBounds?.[axis + 3] ?? Infinity);
-      const low = Math.max(Math.min(a[axis], b[axis]), clipLow),
-        high = Math.min(Math.max(a[axis], b[axis]), clipHigh);
+      const low =
+        axis === 2 ? displayElevation(runBounds[2], ground, exaggeration) * scale : runBounds[axis];
+      const high =
+        axis === 2
+          ? displayElevation(runBounds[5], ground, exaggeration) * scale
+          : (runBounds[axis + 3] ?? low);
       if (low >= high) {
         exitRayParameter = -1;
         break;
@@ -199,14 +176,8 @@ export function pickCellMesh(
     const physicalZ = physicalElevation(position[2] / scale, ground, exaggeration);
     const ix = Math.round(x / grid.spacing[0]),
       iy = Math.round(y / grid.spacing[1]);
-    const physicalLow = Math.max(
-        Math.min(instances[i + 2] ?? 0, instances[i + 3] ?? 0),
-        clipBounds?.[2] ?? -Infinity,
-      ),
-      physicalHigh = Math.min(
-        Math.max(instances[i + 2] ?? 0, instances[i + 3] ?? 0),
-        clipBounds?.[5] ?? Infinity,
-      );
+    const physicalLow = runBounds[2],
+      physicalHigh = runBounds[5];
     const inset = Math.min(Math.abs(grid.spacing[2]) * 1e-7, (physicalHigh - physicalLow) / 4);
     const insideZ = Math.max(
       physicalLow + inset,

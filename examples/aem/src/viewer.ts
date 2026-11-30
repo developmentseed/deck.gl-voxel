@@ -138,7 +138,6 @@ export class AemViewer implements ChunkInspectorView {
   private boreholes = new Map<string, BoreholeLog>();
   private contextVisible = true;
   private mapCamera = '';
-  private depth = 0;
   private readonly lifetime = new AbortController();
 
   constructor(
@@ -279,12 +278,6 @@ export class AemViewer implements ChunkInspectorView {
     this.fields = new Set(fields);
     this.render();
   }
-  /** Changes the physical focus depth below the local ground at the map center. */
-  setDepth(depth: number): void {
-    this.depth = depth;
-    this.focusDepth();
-    this.setView(this.view);
-  }
   /** Shows or hides the light basemap behind the volume without adding a depth plane. */
   setContextVisible(visible: boolean): void {
     this.contextVisible = visible;
@@ -311,10 +304,6 @@ export class AemViewer implements ChunkInspectorView {
     this.deck.setProps({ viewState: this.view });
     this.syncBackdrop();
     this.notify();
-  }
-  private focusDepth(): void {
-    const ground = this.groundSampler()(this.view.longitude, this.view.latitude) ?? 0;
-    this.view = { ...this.view, position: [0, 0, ground - EXAGGERATION * this.depth] };
   }
   /**
    * Keeps both cameras aligned when exploring below the map surface.

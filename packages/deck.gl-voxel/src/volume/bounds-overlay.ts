@@ -1,9 +1,9 @@
 import { Buffer, type Device } from '@luma.gl/core';
 import { Model } from '@luma.gl/engine';
-import { voxelBoundsShader } from './shaders/voxel-bounds.wgsl.js';
-import { BOUNDS_UNIFORM_BYTES } from './volume-uniforms.js';
+import { voxelBoundsShader } from './shaders/bounds.wgsl.js';
+import { BOUNDS_UNIFORM_BYTES } from './uniforms.js';
 
-/** GPU objects owned by one VoxelLayer instance while its bounds are visible. */
+/** GPU objects owned by one raymarch renderer while its bounds overlay is visible. */
 export interface VoxelBoundsResources {
   /** Draws the twelve line segments that join the grid's eight corners. */
   readonly model: Model;

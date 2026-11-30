@@ -1,17 +1,12 @@
-import { getExtent } from '../geometry/coordinates.js';
-import type { RaymarchVoxelLayerProps, VoxelData } from '../types.js';
-
-/** The layer can keep up to 256 MiB of textures on the GPU by default. */
-export const DEFAULT_MAX_TEXTURE_BYTES = 256 * 1024 * 1024;
+import { getExtent } from './coordinates.js';
+import { DEFAULT_TRANSFER_FUNCTION, VOLUME_DEFAULTS } from './defaults.js';
+import type { RaymarchVoxelLayerProps, VoxelData } from './types.js';
 
 /** One float32 for the value and one for the valid-data flag. Each takes four bytes. */
 const BYTES_PER_CELL = 2 * Float32Array.BYTES_PER_ELEMENT;
 
 /** A one-pixel depth32float texture fills the shader's depth slot when there's no scene depth. */
 const EMPTY_DEPTH_BYTES = Float32Array.BYTES_PER_ELEMENT;
-
-/** Default Uint8Array of RGBA groups. Higher values get warmer colors and more opacity. */
-export const DEFAULT_TRANSFER_FUNCTION = createDefaultTransferFunction();
 
 /**
  * Checks the grid geometry and texture memory before creating anything on the GPU.
@@ -87,11 +82,11 @@ export function validateStyle(props: RaymarchVoxelLayerProps): void {
     throw new Error('renderMode must be volume or isosurface.');
   }
 
-  if (!Number.isFinite(Math.fround(props.isovalue ?? 0.5))) {
+  if (!Number.isFinite(Math.fround(props.isovalue ?? VOLUME_DEFAULTS.isovalue))) {
     throw new Error('isovalue must be finite and representable as float32.');
   }
 
-  const valueRange = props.valueRange ?? [0, 1];
+  const valueRange = props.valueRange ?? VOLUME_DEFAULTS.valueRange;
   const [minimum, maximum] = valueRange;
 
   if (
@@ -103,7 +98,7 @@ export function validateStyle(props: RaymarchVoxelLayerProps): void {
     throw new Error('valueRange must contain two increasing values representable as float32.');
   }
 
-  const bounds = props.clipBounds ?? [0, 0, 0, 1, 1, 1];
+  const bounds = props.clipBounds ?? VOLUME_DEFAULTS.clipBounds;
 
   if (
     bounds.length !== 6 ||
@@ -115,15 +110,15 @@ export function validateStyle(props: RaymarchVoxelLayerProps): void {
     throw new Error('clipBounds must be ordered normalized bounds within [0, 1].');
   }
 
-  assertPositiveFloat(props.stepSize ?? 0.5, 'stepSize');
+  assertPositiveFloat(props.stepSize ?? VOLUME_DEFAULTS.stepSize, 'stepSize');
 
-  const maxSteps = props.maxSteps ?? 2048;
+  const maxSteps = props.maxSteps ?? VOLUME_DEFAULTS.maxSteps;
 
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 4096) {
     throw new Error('maxSteps must be an integer between 1 and 4096.');
   }
 
-  const density = props.density ?? 1;
+  const density = props.density ?? VOLUME_DEFAULTS.density;
 
   if (!Number.isFinite(Math.fround(density)) || density < 0) {
     throw new Error('density must be finite and nonnegative.');
@@ -192,19 +187,4 @@ function assertPositiveFloat(value: number, name: string): void {
   if (!Number.isFinite(shaderValue) || shaderValue <= 0) {
     throw new Error(`${name} must be positive and finite in float32.`);
   }
-}
-
-/**
- * Builds the default color ramp once so layers can share the same Uint8Array.
- *
- * @returns A Uint8Array with 256 RGBA groups of four bytes each.
- */
-function createDefaultTransferFunction(): Uint8Array {
-  const table = new Uint8Array(256 * 4);
-
-  for (let index = 0; index < 256; index++) {
-    table.set([index, Math.round(index * 0.65), 255 - index, Math.round(index * 0.12)], index * 4);
-  }
-
-  return table;
 }
