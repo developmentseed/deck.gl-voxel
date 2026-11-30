@@ -127,6 +127,7 @@ export interface GeoZarrCollectionStats {
   readonly active: number;
   readonly queued: number;
   readonly cacheBytes: number;
+  /** Distinct mesh-cache backing bytes. Native arrays shared between scalar levels count once. */
   readonly meshBytes: number;
   readonly prepared: number;
   readonly preparationMs: number;
@@ -179,6 +180,21 @@ export function selectOverviewLevel(pixelSize: number, levels: number, previous?
   return target;
 }
 
+/** Returns each backing allocation once, including native arrays shared between scalar levels. */
+function getMeshBuffers(mesh: CellMesh): ReadonlySet<ArrayBufferLike> {
+  const buffers = new Set<ArrayBufferLike>([
+    mesh.instances.buffer,
+    mesh.grid.values.buffer,
+    mesh.grid.validity.buffer,
+    mesh.grid.ground.buffer,
+    mesh.grid.elevationScales.buffer,
+  ]);
+  if (mesh.grid.valueIndices) {
+    buffers.add(mesh.grid.valueIndices.buffer);
+  }
+  return buffers;
+}
+
 /**
  * Owns GeoZarr metadata, native masks, overview selection, bounded reads, retained meshes and refinement.
  * Lexicographically first selected field with a valid physical cell owns overlaps, before filtering.
@@ -191,6 +207,7 @@ export class GeoZarrCollection {
   private readonly chunkKeys = new Map<string, { array: ZarrArray<DataType>; coords: number[] }>();
   private readonly chunks: ChunkCache<string, Chunk<DataType>>;
   private readonly meshCache = new Map<string, GeoZarrCollectionTile>();
+  private readonly meshBufferRefs = new Map<ArrayBufferLike, number>();
   private readonly displayed = new Map<string, GeoZarrCollectionTile>();
   private readonly pending = new Map<string, Pending>();
   private selections = new Map<string, Selection>();
@@ -492,6 +509,7 @@ export class GeoZarrCollection {
       }
       this.pending.clear();
       this.meshCache.clear();
+      this.meshBufferRefs.clear();
       this.meshBytes = 0;
       this.displayed.clear();
       this.failures.clear();
@@ -572,6 +590,8 @@ export class GeoZarrCollection {
       }
     }
     this.pump();
+    // Cached replacements must be pinned before trimming meshes released by the previous view.
+    this.evict();
     this.notify();
   }
 
@@ -645,8 +665,12 @@ export class GeoZarrCollection {
             return;
           }
           this.failures.delete(key);
+          const previous = this.meshCache.get(key);
+          if (previous) {
+            this.releaseMesh(previous.mesh);
+          }
           this.meshCache.set(key, tile);
-          this.meshBytes += tile.mesh.bytes;
+          this.retainMesh(tile.mesh);
           this.displayed.set(s.id, tile);
           this.evict();
         })
@@ -721,32 +745,22 @@ export class GeoZarrCollection {
     );
   }
 
-  private async load(
+  /** Computes native coverage once per field selection so overview meshes can share its arrays. */
+  private async loadCoverage(
     s: Selection,
-    level: number,
     signal: AbortSignal,
-  ): Promise<GeoZarrCollectionTile> {
+  ): Promise<Pick<CellGrid, 'validity' | 'ground' | 'elevationScales'>> {
     const f = s.field,
       w = Math.min(TILE_SIZE, f.dimensions[0] - s.x),
       h = Math.min(TILE_SIZE, f.dimensions[1] - s.y),
-      d = f.dimensions[2],
-      scale = 2 ** level;
-    const [mask, values, ground] = await Promise.all([
+      d = f.dimensions[2];
+    const [mask, ground] = await Promise.all([
       this.region(
         `${f.path}/${f.options.validity}`,
         [
           [0, d],
           [s.y, s.y + h],
           [s.x, s.x + w],
-        ],
-        signal,
-      ),
-      this.region(
-        `${f.path}/${f.metadata.levels[level]?.path}`,
-        [
-          [0, d],
-          [s.y / scale, Math.ceil((s.y + h) / scale)],
-          [s.x / scale, Math.ceil((s.x + w) / scale)],
         ],
         signal,
       ),
@@ -759,11 +773,7 @@ export class GeoZarrCollection {
         signal,
       ),
     ]);
-    if (
-      !(mask.data instanceof Uint8Array) ||
-      !(values.data instanceof Float32Array) ||
-      !(ground.data instanceof Float32Array)
-    ) {
+    if (!(mask.data instanceof Uint8Array) || !(ground.data instanceof Float32Array)) {
       throw new Error('Unexpected cell scalar types.');
     }
     const validity = mask.data;
@@ -821,6 +831,41 @@ export class GeoZarrCollection {
     const elevationScales = Float32Array.from({ length: h }, (_, y) =>
       unitsPerMeter(worldToLngLat([f.origin[0], f.origin[1] + (s.y + y + 0.5) * f.spacing[1]])[1]),
     );
+    return { validity: packed, ground: ground.data, elevationScales };
+  }
+
+  private async load(
+    s: Selection,
+    level: number,
+    signal: AbortSignal,
+  ): Promise<GeoZarrCollectionTile> {
+    const f = s.field,
+      w = Math.min(TILE_SIZE, f.dimensions[0] - s.x),
+      h = Math.min(TILE_SIZE, f.dimensions[1] - s.y),
+      d = f.dimensions[2],
+      scale = 2 ** level;
+    const previous = this.displayed.get(s.id)?.mesh.grid;
+    const [coverage, values] = await Promise.all([
+      previous?.validityBits
+        ? {
+            validity: previous.validity,
+            ground: previous.ground,
+            elevationScales: previous.elevationScales,
+          }
+        : this.loadCoverage(s, signal),
+      this.region(
+        `${f.path}/${f.metadata.levels[level]?.path}`,
+        [
+          [0, d],
+          [s.y / scale, Math.ceil((s.y + h) / scale)],
+          [s.x / scale, Math.ceil((s.x + w) / scale)],
+        ],
+        signal,
+      ),
+    ]);
+    if (!(values.data instanceof Float32Array)) {
+      throw new Error('Unexpected cell scalar types.');
+    }
     const grid: CellGrid = {
       dimensions: [w, h, d],
       origin: [f.origin[0] + s.x * f.spacing[0], f.origin[1] + s.y * f.spacing[1], f.origin[2]],
@@ -828,10 +873,8 @@ export class GeoZarrCollection {
       values: values.data,
       valueDimensions: [Math.ceil(w / scale), Math.ceil(h / scale), d],
       valueScale: scale,
-      validity: packed,
+      ...coverage,
       validityBits: true,
-      ground: ground.data,
-      elevationScales,
     };
     const before = performance.now();
     const mesh = await prepareCellMesh(grid, this.options.bins, this.options.valueRange, signal);
@@ -853,6 +896,31 @@ export class GeoZarrCollection {
     this.meshCache.delete(key);
     this.meshCache.set(key, tile);
   }
+  private retainMesh(mesh: CellMesh): void {
+    for (const buffer of getMeshBuffers(mesh)) {
+      const references = this.meshBufferRefs.get(buffer) ?? 0;
+      if (references === 0) {
+        this.meshBytes += buffer.byteLength;
+      }
+      this.meshBufferRefs.set(buffer, references + 1);
+    }
+  }
+
+  private releaseMesh(mesh: CellMesh): void {
+    for (const buffer of getMeshBuffers(mesh)) {
+      const references = this.meshBufferRefs.get(buffer);
+      if (references === undefined) {
+        throw new Error('Cannot release an unretained mesh buffer.');
+      }
+      if (references === 1) {
+        this.meshBufferRefs.delete(buffer);
+        this.meshBytes -= buffer.byteLength;
+      } else {
+        this.meshBufferRefs.set(buffer, references - 1);
+      }
+    }
+  }
+
   private evict(): void {
     const limit = this.options.maxMeshBytes ?? 256 * 1048576;
     for (const [key, tile] of this.meshCache) {
@@ -861,7 +929,7 @@ export class GeoZarrCollection {
       }
       if (this.displayed.get(tile.id) !== tile) {
         this.meshCache.delete(key);
-        this.meshBytes -= tile.mesh.bytes;
+        this.releaseMesh(tile.mesh);
       }
     }
   }
@@ -1018,6 +1086,7 @@ export class GeoZarrCollection {
     this.pending.clear();
     this.chunks.clear();
     this.meshCache.clear();
+    this.meshBufferRefs.clear();
     this.displayed.clear();
     this.meshBytes = 0;
     this.chunkKeys.clear();
