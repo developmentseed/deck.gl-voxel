@@ -56,10 +56,10 @@ export function pickCellCollection<
   visibleBins = 0xffffffff,
   clipBounds?: CellClipBounds,
 ): { item: T; hit: CellHit } | undefined {
-  const candidates: { item: T; distance: number }[] = [];
+  const candidates: { item: T; entryRayParameter: number }[] = [];
   for (const item of items) {
-    let enter = 0,
-      exit = Infinity;
+    let entryRayParameter = 0,
+      exitRayParameter = Infinity;
     for (const axis of [0, 1, 2] as const) {
       const low = item.bounds[axis],
         high = item.bounds[axis + 3] ?? low,
@@ -67,28 +67,34 @@ export function pickCellCollection<
         origin = ray.origin[axis];
       if (Math.abs(direction) < 1e-15) {
         if (origin < low || origin > high) {
-          exit = -1;
+          exitRayParameter = -1;
           break;
         }
       } else {
-        const a = (low - origin) / direction,
-          b = (high - origin) / direction;
-        enter = Math.max(enter, Math.min(a, b));
-        exit = Math.min(exit, Math.max(a, b));
+        const lowerPlaneParameter = (low - origin) / direction,
+          upperPlaneParameter = (high - origin) / direction;
+        entryRayParameter = Math.max(
+          entryRayParameter,
+          Math.min(lowerPlaneParameter, upperPlaneParameter),
+        );
+        exitRayParameter = Math.min(
+          exitRayParameter,
+          Math.max(lowerPlaneParameter, upperPlaneParameter),
+        );
       }
     }
-    if (enter <= exit && exit >= 0) {
-      candidates.push({ item, distance: enter });
+    if (entryRayParameter <= exitRayParameter && exitRayParameter >= 0) {
+      candidates.push({ item, entryRayParameter });
     }
   }
-  candidates.sort((a, b) => a.distance - b.distance);
+  candidates.sort((a, b) => a.entryRayParameter - b.entryRayParameter);
   let nearest: { item: T; hit: CellHit } | undefined;
   for (const candidate of candidates) {
-    if (nearest && candidate.distance >= nearest.hit.distance) {
+    if (nearest && candidate.entryRayParameter >= nearest.hit.rayParameter) {
       break;
     }
     const hit = pickCellMesh(candidate.item.mesh, ray, exaggeration, visibleBins, clipBounds);
-    if (hit && (!nearest || hit.distance < nearest.hit.distance)) {
+    if (hit && (!nearest || hit.rayParameter < nearest.hit.rayParameter)) {
       nearest = { item: candidate.item, hit };
     }
   }
@@ -97,10 +103,12 @@ export function pickCellCollection<
 
 /** Nearest displayed opaque hit, in the same common coordinates as the camera ray. */
 export interface CellHit {
-  /** Ray parameter t in origin + t * direction; this is a length only when direction is normalized. */
-  readonly distance: number;
+  /** Parameter t in origin + t * direction. It is a length only when direction is normalized. */
+  readonly rayParameter: number;
   readonly value: number;
+  /** Hit elevation in physical meters, before ground-relative height stretching. */
   readonly physicalZ: number;
+  /** Ground elevation in physical meters. */
   readonly groundZ: number;
   readonly position: Vector3;
   readonly index: Vector3;
@@ -108,8 +116,8 @@ export interface CellHit {
 
 /**
  * Picks the nearest cuboid surface using the renderer's bins, ground transform and native mask.
- * A ray starting inside a kept cuboid hits its exit face; the camera's near plane does not add a surface.
- * @param ray - Origin and direction in displayed common XYZ; the direction need not be normalized.
+ * A ray starting inside a kept cuboid hits its exit face. The camera's near plane does not add a surface.
+ * @param ray - Origin and direction in displayed common XYZ. The direction need not be normalized.
  * A hit on a slice boundary samples just inside the kept cell, so it never reports a removed sample.
  * @param clipBounds - The same common-XY, physical-meter-Z bounds supplied to VoxelLayer.physicalClipBounds.
  */
@@ -121,7 +129,7 @@ export function pickCellMesh(
   clipBounds?: CellClipBounds,
 ): CellHit | undefined {
   const { grid, instances } = mesh;
-  let best = Number.POSITIVE_INFINITY,
+  let nearestRayParameter = Number.POSITIVE_INFINITY,
     hit: CellHit | undefined;
   for (let i = 0; i < instances.length; i += 8) {
     const x = instances[i] ?? 0,
@@ -135,8 +143,8 @@ export function pickCellMesh(
     const z1 = displayElevation(instances[i + 3] ?? 0, ground, exaggeration) * scale;
     const a: Vector3 = [grid.origin[0] + x, grid.origin[1] + y, z0];
     const b: Vector3 = [a[0] + grid.spacing[0], a[1] + grid.spacing[1], z1];
-    let enter = 0,
-      exit = Infinity,
+    let entryRayParameter = 0,
+      exitRayParameter = Infinity,
       inside = true;
     for (const axis of [0, 1, 2] as const) {
       const clipLow =
@@ -150,7 +158,7 @@ export function pickCellMesh(
       const low = Math.max(Math.min(a[axis], b[axis]), clipLow),
         high = Math.min(Math.max(a[axis], b[axis]), clipHigh);
       if (low >= high) {
-        exit = -1;
+        exitRayParameter = -1;
         break;
       }
       const origin = ray.origin[axis],
@@ -158,25 +166,35 @@ export function pickCellMesh(
       inside &&= origin > low && origin < high;
       if (Math.abs(direction) < 1e-15) {
         if (origin < low || origin > high) {
-          exit = -1;
+          exitRayParameter = -1;
           break;
         }
       } else {
-        const first = (low - origin) / direction,
-          last = (high - origin) / direction;
-        enter = Math.max(enter, Math.min(first, last));
-        exit = Math.min(exit, Math.max(first, last));
+        const lowerPlaneParameter = (low - origin) / direction,
+          upperPlaneParameter = (high - origin) / direction;
+        entryRayParameter = Math.max(
+          entryRayParameter,
+          Math.min(lowerPlaneParameter, upperPlaneParameter),
+        );
+        exitRayParameter = Math.min(
+          exitRayParameter,
+          Math.max(lowerPlaneParameter, upperPlaneParameter),
+        );
       }
     }
-    const distance = inside ? exit : enter;
-    if (enter > exit || exit < 0 || distance >= best) {
+    const rayParameter = inside ? exitRayParameter : entryRayParameter;
+    if (
+      entryRayParameter > exitRayParameter ||
+      exitRayParameter < 0 ||
+      rayParameter >= nearestRayParameter
+    ) {
       continue;
     }
-    best = distance;
+    nearestRayParameter = rayParameter;
     const position: Vector3 = [
-      ray.origin[0] + best * ray.direction[0],
-      ray.origin[1] + best * ray.direction[1],
-      ray.origin[2] + best * ray.direction[2],
+      ray.origin[0] + nearestRayParameter * ray.direction[0],
+      ray.origin[1] + nearestRayParameter * ray.direction[1],
+      ray.origin[2] + nearestRayParameter * ray.direction[2],
     ];
     const physicalZ = physicalElevation(position[2] / scale, ground, exaggeration);
     const ix = Math.round(x / grid.spacing[0]),
@@ -202,7 +220,7 @@ export function pickCellMesh(
       Math.min(grid.dimensions[2] - 1, Math.floor((insideZ - grid.origin[2]) / grid.spacing[2])),
     );
     hit = {
-      distance: best,
+      rayParameter: nearestRayParameter,
       value: cellValue(grid, ix, iy, iz),
       physicalZ,
       groundZ: ground,

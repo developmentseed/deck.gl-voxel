@@ -10,7 +10,7 @@ function grid(overrides = {}) {
     spacing: [0.003, -0.004, 5],
     values: new Float32Array([0.11, 0.12, 0.8, 0.8]),
     valueDimensions: [1, 1, 4],
-    valueScale: 1,
+    valueResolutionScale: 1,
     validity: new Uint8Array([1, 1, 1, 1]),
     ground: new Float32Array([1000]),
     elevationScales: new Float32Array([0.0015]),

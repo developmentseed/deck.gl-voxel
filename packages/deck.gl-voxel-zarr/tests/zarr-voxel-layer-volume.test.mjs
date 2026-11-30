@@ -179,7 +179,6 @@ test('custom openers use the same cache and preload lifecycle without app-owned 
     signal.throwIfAborted();
     opened++;
     return {
-      level: '.',
       frameCount: 4,
       async readFrame(index, frameSignal) {
         frameSignal.throwIfAborted();
@@ -209,7 +208,6 @@ test('a bounded frame cache evicts old frames', async () => {
   const reads = [];
   let layer = mount({
     source: async () => ({
-      level: '.',
       frameCount: 3,
       async readFrame(index, signal) {
         signal.throwIfAborted();
@@ -252,7 +250,6 @@ test('frame timeouts reach onError and leave the current volume available', asyn
   let layer = mount({
     requestTimeout: 5,
     source: async () => ({
-      level: '.',
       frameCount: 2,
       async readFrame(index, signal) {
         if (index === 0) {
@@ -277,7 +274,7 @@ test('frame timeouts reach onError and leave the current volume available', asyn
 
 test('equivalent nested source options preserve metadata and cache across style and frame updates', async (context) => {
   const { pending, requests } = serve(context);
-  const options = { ...structuredClone(sourceOptions), selection: {} };
+  const options = { ...structuredClone(sourceOptions), fixedDimensionIndices: {} };
   let layer = mount({ sourceOptions: options });
   await waitFor(() => pending.length === 1);
   resolveFrame(pending, 0, 0.5);
@@ -454,7 +451,7 @@ test('authenticated URL rewriting preserves coordinate reads and sharded byte ra
   await waitFor(() => !layer.state.loading);
   assert.deepEqual(failures, []);
   assert.deepEqual([...layer.state.volume.values].map(Math.round), [3, 4, 1, 2, 7, 8, 5, 6]);
-  const progressive = await layer.state.lifecycle.volumeReader.readView(0, {
+  const progressive = await layer.state.lifecycle.reader.readView(0, {
     volumeToClip: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1],
     signal: new AbortController().signal,
   });
@@ -482,7 +479,6 @@ test('viewport reads publish partials, debounce cameras and reject stale frames 
       source: async () => ({
         geometry,
         frameCount: 2,
-        level: '.',
         readFrame() {
           throw new Error('Viewport sources must not load full frames');
         },
@@ -551,7 +547,6 @@ test('custom openers receive layer budgets and reopen when a limit changes', asy
       contexts.push(context);
       return {
         frameCount: 1,
-        level: '.',
         readFrame: async () => ({ values: new Float32Array([1]), dimensions: [1, 1, 1] }),
         dispose: () => {
           disposed++;
@@ -587,7 +582,6 @@ test('failed views restore the completed volume without reporting rollback as pr
       source: async () => ({
         geometry: { dimensions: complete.dimensions },
         frameCount: 3,
-        level: '.',
         readFrame: async () => {
           throw new Error('Unexpected whole-frame read');
         },
@@ -637,7 +631,6 @@ test('a failed first view removes its partial volume and reports the error', asy
     {
       source: async () => ({
         geometry,
-        level: '.',
         frameCount: 1,
         readFrame: async () => {
           throw new Error('Unexpected frame read');
@@ -669,7 +662,6 @@ test('frame-only reads obey the layer concurrency limit', async () => {
   const layer = mount({
     maxRequests: 1,
     source: async () => ({
-      level: '.',
       frameCount: 3,
       async readFrame(index) {
         if (index !== 0) {
@@ -682,7 +674,7 @@ test('frame-only reads obey the layer concurrency limit', async () => {
     }),
   });
   await waitFor(() => !layer.state.loading);
-  const cache = layer.state.lifecycle.cache;
+  const cache = layer.state.lifecycle.frameCache;
   const signal = new AbortController().signal;
   const first = cache.read(1, signal),
     second = cache.read(2, signal);
@@ -700,7 +692,6 @@ test('frame-only reads obey the layer concurrency limit', async () => {
 
 test('readView without geometry uses frame reads and stops preloading a complete cache', async (context) => {
   const source = async () => ({
-    level: '.',
     frameCount: 3,
     async readFrame(index) {
       return { dimensions: [1, 1, 1], values: new Float32Array([index]) };
@@ -710,8 +701,10 @@ test('readView without geometry uses frame reads and stops preloading a complete
     },
   });
   let layer = mount({ source, preload: true }, new OrbitViewport({ width: 400, height: 400 }));
-  await waitFor(() => layer.state.lifecycle.cache?.isComplete && !layer.state.lifecycle.preloading);
-  const cache = layer.state.lifecycle.cache;
+  await waitFor(
+    () => layer.state.lifecycle.frameCache?.isComplete && !layer.state.lifecycle.preloading,
+  );
+  const cache = layer.state.lifecycle.frameCache;
   const reads = context.mock.method(cache, 'read');
   layer = update(layer, { frameIndex: 1 });
   await waitFor(() => !layer.state.loading);
@@ -737,7 +730,6 @@ test('camera and preload changes buffer the new view only after its visible read
     {
       debounceTime: 0,
       source: async () => ({
-        level: '.',
         frameCount: 3,
         geometry,
         readFrame() {

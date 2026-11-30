@@ -1,20 +1,20 @@
 import type { VoxelData } from 'deck.gl-voxel';
-import type { ZarrVolume } from '../readers/zarr-volume.js';
-import { ChunkCache } from './chunk-cache.js';
+import { ChunkCache } from '../cache/chunk-cache.js';
+import type { VolumeReader } from './types.js';
 
 /** Caches whole frames when camera reads are unavailable */
 export class FrameCache {
   private readonly cache: ChunkCache<number, VoxelData>;
 
   constructor(
-    private readonly reader: ZarrVolume,
+    private readonly reader: VolumeReader,
     maxBytes: number,
     maxRequests = 6,
   ) {
     this.cache = new ChunkCache({
       maxBytes,
       maxRequests,
-      load: (index, signal) => reader.readFrame(index, signal),
+      load: (frameIndex, signal) => reader.readFrame(frameIndex, signal),
       byteLength: (volume) => volume.values.buffer.byteLength,
     });
   }
@@ -30,12 +30,12 @@ export class FrameCache {
   }
 
   /** Whether the frame is already in the cache */
-  has(index: number): boolean {
-    return this.cache.has(index);
+  has(frameIndex: number): boolean {
+    return this.cache.has(frameIndex);
   }
 
   /** Shares a frame read while allowing each caller to cancel its own wait */
-  read(index: number, signal: AbortSignal): Promise<VoxelData> {
-    return this.cache.read(index, signal);
+  read(frameIndex: number, signal: AbortSignal): Promise<VoxelData> {
+    return this.cache.read(frameIndex, signal);
   }
 }

@@ -1,32 +1,31 @@
 import { CompositeLayer, type UpdateParameters, type Viewport } from '@deck.gl/core';
 import { type VoxelCellLayerProps, VoxelLayer } from 'deck.gl-voxel';
-import { GeoZarrCollection, type GeoZarrCollectionOptions } from '../readers/geozarr-collection.js';
-import type { ZarrStoreInput } from '../storage/zarr-store.js';
-import type { ZarrFetch, ZarrLoadOptions } from '../types.js';
-import { equalFieldSelection, equalOptions } from './prop-comparison.js';
-import { createZarrTransport } from './request.js';
+import { equalFieldSelection, equalOptions } from '../deck/prop-comparison.js';
+import type { ZarrFetch, ZarrLoadOptions } from '../deck/zarr-request.js';
+import { createZarrTransport } from '../deck/zarr-request.js';
+import type { ZarrStoreInput } from '../zarr/store.js';
+import { openZarrCellReader } from './open.js';
+import type { CellReader } from './reader.js';
+import type { ZarrCellReaderOptions } from './types.js';
 
 type SourceOptions<T> = T extends unknown
-  ? Omit<T, 'bins' | 'valueRange' | 'signal' | 'fetch' | 'maxCacheBytes' | 'maxRequests'>
+  ? Omit<T, 'binCount' | 'valueRange' | 'signal' | 'fetch' | 'maxCacheBytes' | 'maxRequests'>
   : never;
 
-/** Selects a GeoZarr field or collection; opened stores own their byte transport. */
-export type ZarrCollectionSourceOptions = SourceOptions<GeoZarrCollectionOptions>;
+/** Selects supported GeoZarr cell fields. Opened stores retain their own transport. */
+export type ZarrCellSourceOptions = SourceOptions<ZarrCellReaderOptions>;
 
 /** A URL, opened readable store, or cancellable opener such as IcechunkStore.open. */
-export type ZarrCollectionSource =
+export type ZarrCellSourceInput =
   ZarrStoreInput | ((signal: AbortSignal) => Promise<ZarrStoreInput>);
 
-/** URL-backed opaque cells, with loading and disposal owned by the layer. */
-export type CollectionLoadingLayerProps = Omit<
-  VoxelCellLayerProps,
-  'mesh' | 'fetch' | 'loadOptions'
-> & {
-  source: ZarrCollectionSource;
-  sourceOptions: ZarrCollectionSourceOptions;
+/** Opaque cell inputs and display settings, with loading and disposal owned by the layer. */
+export type CellLoadingLayerProps = Omit<VoxelCellLayerProps, 'mesh' | 'fetch' | 'loadOptions'> & {
+  source: ZarrCellSourceInput;
+  sourceOptions: ZarrCellSourceOptions;
   /** Values mapped to the first and last palette bins. @default [0, 1] */
   valueRange?: readonly [number, number];
-  /** Displayed fields; omitted means every configured field. */
+  /** Displayed fields. Omit to display every configured field. */
   selectedFields?: ReadonlySet<string>;
   /** Decoded CPU cache budget. @default 201326592 */
   maxCacheBytes?: number;
@@ -34,20 +33,20 @@ export type CollectionLoadingLayerProps = Omit<
   maxRequests?: number;
   fetch?: ZarrFetch;
   loadOptions?: ZarrLoadOptions;
-  /** Borrows the opened collection for inspection; callers must not dispose or drive it. */
-  onSourceLoad?: (collection: GeoZarrCollection) => void;
-  /** Batched progress for UI, picking and diagnostics; the layer still owns loading. */
-  onSourceUpdate?: (collection: GeoZarrCollection) => void;
+  /** Borrows the reader for inspection. Callers must not dispose it or update its view. */
+  onSourceLoad?: (reader: CellReader) => void;
+  /** Batched progress for UI, picking and diagnostics. The layer retains ownership. */
+  onSourceUpdate?: (reader: CellReader) => void;
 };
 
 interface Lifecycle {
   opening: AbortController | undefined;
-  reader: GeoZarrCollection | undefined;
+  reader: CellReader | undefined;
   unsubscribe: (() => void) | undefined;
 }
 
-/** Owns a sparse collection while stock mesh sublayers own all GPU resources. */
-export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLayerProps> {
+/** Owns cell loading and subscriptions while mesh sublayers own their GPU resources. */
+export class CellLoadingLayer extends CompositeLayer<CellLoadingLayerProps> {
   static override layerName = 'ZarrCollectionLayer';
   static override defaultProps = {
     sourceOptions: { type: 'object', value: undefined, equal: equalOptions },
@@ -58,9 +57,9 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
 
   declare state: { lifecycle: Lifecycle; revision: number };
 
-  private get current(): CollectionLoadingLayer {
+  private get current(): CellLoadingLayer {
     const current = this.getCurrentLayer();
-    return current instanceof CollectionLoadingLayer ? current : this;
+    return current instanceof CellLoadingLayer ? current : this;
   }
 
   override initializeState(): void {
@@ -72,7 +71,7 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
 
   override get isLoaded(): boolean {
     const stats = this.state?.lifecycle.reader?.getStats();
-    return super.isLoaded && Boolean(stats && !stats.active && !stats.queued);
+    return super.isLoaded && Boolean(stats && !stats.activeTileLoads && !stats.pendingTileCount);
   }
 
   override shouldUpdateState(params: UpdateParameters<this>): boolean {
@@ -92,32 +91,37 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
       props.maxCacheBytes !== oldProps.maxCacheBytes ||
       props.maxRequests !== oldProps.maxRequests;
     if (sourceChanged) {
-      this.closeCollection();
+      this.closeReader();
       const opening = new AbortController();
       lifecycle.opening = opening;
-      void this.openCollection(opening);
+      void this.openCurrentReader(opening);
     } else if (
       changeFlags?.viewportChanged ||
       props.visible !== oldProps.visible ||
       props.exaggeration !== oldProps.exaggeration ||
       !equalFieldSelection(props.selectedFields, oldProps.selectedFields)
     ) {
-      this.updateCollection();
+      this.updateReader();
     }
   }
 
-  private async openCollection(opening: AbortController): Promise<void> {
+  /** Opens one reader while the layer retains its cancellation and disposal ownership. */
+  protected openReader(input: ZarrStoreInput, options: ZarrCellReaderOptions): Promise<CellReader> {
+    return openZarrCellReader(input, options);
+  }
+
+  private async openCurrentReader(opening: AbortController): Promise<void> {
     const { signal } = opening;
     const props = this.props;
     const lifecycle = this.state.lifecycle;
-    let reader: GeoZarrCollection | undefined;
+    let reader: CellReader | undefined;
     try {
       signal.throwIfAborted();
       const input = typeof props.source === 'function' ? await props.source(signal) : props.source;
       signal.throwIfAborted();
-      reader = await GeoZarrCollection.open(input, {
+      reader = await this.openReader(input, {
         ...props.sourceOptions,
-        bins: props.palette.length / 4,
+        binCount: props.palette.length / 4,
         valueRange: props.valueRange ?? [0, 1],
         signal,
         ...(typeof input === 'string'
@@ -130,22 +134,22 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
         reader.dispose();
         return;
       }
-      const collection = reader;
-      lifecycle.reader = collection;
-      collection.setPaused(this.current.props.visible === false);
-      lifecycle.unsubscribe = collection.subscribe(() => {
+      const openedReader = reader;
+      lifecycle.reader = openedReader;
+      openedReader.setPaused(this.current.props.visible === false);
+      lifecycle.unsubscribe = openedReader.subscribe(() => {
         if (signal.aborted) {
           return;
         }
         const current = this.current;
         current.setState({ revision: current.state.revision + 1 });
-        current.props.onSourceUpdate?.(collection);
+        current.props.onSourceUpdate?.(openedReader);
       });
       const current = this.current;
-      current.props.onSourceLoad?.(collection);
-      current.updateCollection();
+      current.props.onSourceLoad?.(openedReader);
+      current.updateReader();
       current.setState({ revision: current.state.revision + 1 });
-      current.props.onSourceUpdate?.(collection);
+      current.props.onSourceUpdate?.(openedReader);
     } catch (error: unknown) {
       if (reader && lifecycle.reader !== reader) {
         reader.dispose();
@@ -168,7 +172,7 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
   }
 
   /** Updates the retained selection before resuming, so a hidden pan cannot fetch its old view. */
-  private updateCollection(): void {
+  private updateReader(): void {
     const reader = this.state.lifecycle.reader;
     if (!reader) {
       return;
@@ -179,7 +183,7 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
     }
     const viewport = this.viewport();
     if (viewport) {
-      reader.update(viewport, this.props.exaggeration ?? 1, this.props.selectedFields);
+      reader.updateView(viewport, this.props.exaggeration ?? 1, this.props.selectedFields);
     }
     if (!hidden) {
       reader.setPaused(false);
@@ -205,7 +209,7 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
       );
   }
 
-  private closeCollection(): void {
+  private closeReader(): void {
     const lifecycle = this.state.lifecycle;
     lifecycle.unsubscribe?.();
     lifecycle.unsubscribe = undefined;
@@ -216,6 +220,6 @@ export class CollectionLoadingLayer extends CompositeLayer<CollectionLoadingLaye
   }
 
   override finalizeState(): void {
-    this.closeCollection();
+    this.closeReader();
   }
 }

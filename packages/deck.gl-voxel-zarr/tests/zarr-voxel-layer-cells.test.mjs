@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { WebMercatorViewport } from '@deck.gl/core';
-import { GeoZarrCollection, ZarrVoxelLayer } from '../dist/index.js';
-import { CollectionLoadingLayer } from '../dist/loading/collection-loading-layer.js';
+import { CellLoadingLayer } from '../dist/cells/layer.js';
+import { ZarrVoxelLayer } from '../dist/index.js';
 
 const sourceOptions = {
   field: 'fraction',
@@ -23,7 +23,7 @@ function reader() {
     calls,
     requests: [],
     disposed: 0,
-    getStats: () => ({ active: 0, queued: 0 }),
+    getStats: () => ({ activeTileLoads: 0, pendingTileCount: 0 }),
     getTiles: () => [],
     subscribe(listener) {
       listeners.add(listener);
@@ -41,7 +41,7 @@ function reader() {
       }
       paused = value;
     },
-    update(viewport, exaggeration, fields) {
+    updateView(viewport, exaggeration, fields) {
       calls.push(['view', viewport.id, exaggeration, fields]);
       view = viewport.id;
       if (!paused) {
@@ -113,7 +113,7 @@ test('one public URL layer chooses a renderer without mixing defaults or clippin
   assert.equal(cells.props.pickable, true);
   assert.equal(cells.props.coordinateSystem, 'cartesian');
   const child = cells.renderLayers();
-  assert.ok(child instanceof CollectionLoadingLayer);
+  assert.ok(child instanceof CellLoadingLayer);
   assert.equal(child.props.physicalClipBounds, cells.props.physicalClipBounds);
   assert.equal(child.props.clipBounds, undefined);
   assert.equal(child.props.maxCacheBytes, undefined);
@@ -156,7 +156,7 @@ test('style, equivalent options and equivalent field sets retain the collection 
     updates = [];
   let opens = 0,
     options;
-  context.mock.method(GeoZarrCollection, 'open', async (_input, settings) => {
+  context.mock.method(CellLoadingLayer.prototype, 'openReader', async (_input, settings) => {
     opens++;
     options = settings;
     return source;
@@ -166,7 +166,7 @@ test('style, equivalent options and equivalent field sets retain the collection 
     onSourceUpdate: () => updates.push('old'),
   });
   await waitFor(() => layer.state.lifecycle.reader);
-  assert.equal(options.bins, 2);
+  assert.equal(options.binCount, 2);
   assert.deepEqual(options.valueRange, [0, 1]);
   const viewCalls = source.calls.filter(([kind]) => kind === 'view').length;
   layer = update(layer, {
@@ -195,7 +195,7 @@ test('style, equivalent options and equivalent field sets retain the collection 
 
 test('hiding pauses first and showing selects the current Deck view before resuming', async (context) => {
   const source = reader();
-  context.mock.method(GeoZarrCollection, 'open', async () => source);
+  context.mock.method(CellLoadingLayer.prototype, 'openReader', async () => source);
   let layer = mount();
   await waitFor(() => layer.state.lifecycle.reader);
   layer = update(layer, { visible: false });
@@ -206,7 +206,7 @@ test('hiding pauses first and showing selects the current Deck view before resum
   assert.equal(source.requests.length, reads);
   latest = { id: 'first', camera: 'final-pan' };
   const seen = [];
-  source.update = (viewport) => seen.push(viewport);
+  source.updateView = (viewport) => seen.push(viewport);
   layer = update(layer, { visible: true });
   assert.equal(seen.at(-1), latest);
   assert.deepEqual(source.calls.at(-1), ['paused', false]);
@@ -215,7 +215,7 @@ test('hiding pauses first and showing selects the current Deck view before resum
 
 test('an initially hidden layer opens metadata without starting payload work', async (context) => {
   const source = reader();
-  context.mock.method(GeoZarrCollection, 'open', async () => source);
+  context.mock.method(CellLoadingLayer.prototype, 'openReader', async () => source);
   const layer = mount({ visible: false });
   await waitFor(() => layer.state.lifecycle.reader);
   assert.deepEqual(source.calls[0], ['paused', true]);
@@ -229,7 +229,7 @@ test('replacement aborts obsolete store openers before they can open or publish 
   let release,
     signal,
     opens = 0;
-  context.mock.method(GeoZarrCollection, 'open', async () => {
+  context.mock.method(CellLoadingLayer.prototype, 'openReader', async () => {
     opens++;
     return source;
   });
@@ -260,8 +260,8 @@ test('a collection resolved after finalization is disposed without publishing', 
   let resolve,
     loaded = 0;
   context.mock.method(
-    GeoZarrCollection,
-    'open',
+    CellLoadingLayer.prototype,
+    'openReader',
     () =>
       new Promise((done) => {
         resolve = done;

@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { BACKGROUND_PRIORITY } from '../dist/cache/request-priority.js';
-import { createChunkedVolume, DEFAULT_MAX_CELLS, projectGeographicVolume } from '../dist/index.js';
+import {
+  createChunkedVolumeReader,
+  DEFAULT_MAX_CELLS,
+  resampleGeographicVolumeToMercator,
+} from '../dist/index.js';
 
 const fullView = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1];
 
@@ -11,7 +15,7 @@ test('derived geographic heights publish progressively and reuse cached chunks f
   const pending = [];
   const progress = [];
   let disposals = 0;
-  const reader = createChunkedVolume({
+  const reader = createChunkedVolumeReader({
     geometry,
     chunkDimensions: [4, 3, 1],
     frameCount: 2,
@@ -53,7 +57,12 @@ test('derived geographic heights publish progressively and reuse cached chunks f
   ]);
   assert.deepEqual(
     complete,
-    projectGeographicVolume(expected, geometry.dimensions, geometry.origin, geometry.spacing),
+    resampleGeographicVolumeToMercator(
+      expected,
+      geometry.dimensions,
+      geometry.origin,
+      geometry.spacing,
+    ),
   );
   assert.deepEqual(progress[0].values, partial);
   assert.deepEqual(await reader.readFrame(0), complete);
@@ -81,19 +90,22 @@ test('derived chunk shape errors reject the read and invalid geometry fails befo
     frameCount: 1,
     readChunk: async () => new Float32Array(1),
   };
-  const reader = createChunkedVolume(source);
+  const reader = createChunkedVolumeReader(source);
   await assert.rejects(reader.readFrame(0), /chunkDimensions/);
   reader.dispose();
   assert.throws(
-    () => createChunkedVolume({ ...source, geometry: { dimensions: [2_000_001, 1, 1] } }),
+    () => createChunkedVolumeReader({ ...source, geometry: { dimensions: [2_000_001, 1, 1] } }),
     /maxCells/,
   );
-  assert.throws(() => createChunkedVolume({ ...source, frameCount: 0 }), /positive dimensions/);
+  assert.throws(
+    () => createChunkedVolumeReader({ ...source, frameCount: 0 }),
+    /positive dimensions/,
+  );
 });
 
 test('frame and preload reads preserve camera diagnostics; an assembled view survives decoded-cache eviction', async () => {
   let reads = 0;
-  const reader = createChunkedVolume({
+  const reader = createChunkedVolumeReader({
     geometry: { dimensions: [8, 1, 1] },
     chunkDimensions: [2, 1, 1],
     frameCount: 2,
@@ -137,18 +149,21 @@ test('custom cell limits validate grids and padded chunks before reading', async
     },
   };
   for (const maxCells of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
-    assert.throws(() => createChunkedVolume({ ...source, maxCells }), /positive safe integer/);
+    assert.throws(
+      () => createChunkedVolumeReader({ ...source, maxCells }),
+      /positive safe integer/,
+    );
   }
-  assert.throws(() => createChunkedVolume({ ...source, maxCells: 3 }), /maxCells/);
+  assert.throws(() => createChunkedVolumeReader({ ...source, maxCells: 3 }), /maxCells/);
   assert.throws(
-    () => createChunkedVolume({ ...source, chunkDimensions: [5, 1, 1], maxCells: 4 }),
+    () => createChunkedVolumeReader({ ...source, chunkDimensions: [5, 1, 1], maxCells: 4 }),
     /maxCells/,
   );
   assert.equal(reads, 0);
-  const reader = createChunkedVolume({ ...source, maxCells: 4 });
+  const reader = createChunkedVolumeReader({ ...source, maxCells: 4 });
   assert.deepEqual((await reader.readFrame(0)).values, new Float32Array([1, 2, 1, 2]));
   reader.dispose();
-  const large = createChunkedVolume({
+  const large = createChunkedVolumeReader({
     ...source,
     geometry: { dimensions: [DEFAULT_MAX_CELLS + 1, 1, 1] },
     chunkDimensions: [DEFAULT_MAX_CELLS + 1, 1, 1],

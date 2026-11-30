@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
-import { openZarrVolume } from '../dist/index.js';
-import { VolumeViewReader, volumeBoxVisible } from '../dist/readers/volume-view-reader.js';
+import { openZarrVolumeReader } from '../dist/index.js';
+import { VolumeViewReader } from '../dist/volume/reader.js';
+import { volumeBoxVisible } from '../dist/volume/selection.js';
 
 const fullView = [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1];
 const leftView = [8, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1];
@@ -11,7 +12,7 @@ const rightView = [...leftView.slice(0, 12), -7, -1, -1, 1];
 test('chunks sharing a larger backing buffer stay within the decoded cache budget', async () => {
   const backing = new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]);
   let reads = 0;
-  const view = new VolumeViewReader({
+  const viewReader = new VolumeViewReader({
     array: {
       chunks: [1, 1, 1, 2],
       async getChunk([, , , x]) {
@@ -27,21 +28,21 @@ test('chunks sharing a larger backing buffer stay within the decoded cache budge
     dimensions: [8, 1, 1],
     geometry: { dimensions: [8, 1, 1] },
     frameCount: 1,
-    selection: {},
-    grid: undefined,
+    fixedDimensionIndices: {},
+    resampling: undefined,
     noDataValue: undefined,
     maxCacheBytes: backing.byteLength,
     maxRequests: 2,
   });
   const signal = new AbortController().signal;
-  const initial = await view.read(0, { volumeToClip: fullView, signal });
+  const initial = await viewReader.readView(0, { volumeToClip: fullView, signal });
   assert.deepEqual([...initial.values], [...backing]);
   assert.equal(reads, 4);
-  await view.read(0, { volumeToClip: leftView, signal });
-  const repeated = await view.read(0, { volumeToClip: fullView, signal });
+  await viewReader.readView(0, { volumeToClip: leftView, signal });
+  const repeated = await viewReader.readView(0, { volumeToClip: fullView, signal });
   assert.deepEqual([...repeated.values], [...backing]);
   assert.equal(reads, 4, 'shared backing buffers must not force cached chunks out');
-  view.dispose();
+  viewReader.dispose();
 });
 
 async function until(predicate) {
@@ -166,7 +167,7 @@ function fixture(context, version, geo) {
     : {
         field: 'grid',
         layout: { axes: ['x', null, 'time', 'z', 'y'], origin: [0, 0, 0], spacing: [1, 1, 1] },
-        selection: { 1: 1 },
+        fixedDimensionIndices: { 1: 1 },
       };
   return { options, pending, requests, xAxis: geo ? 3 : 0, maximum: () => maximum };
 }
@@ -178,7 +179,7 @@ for (const [version, geo] of [
 ]) {
   test(`${geo ? 'GeoZarr' : 'plain Zarr'} v${version} progressively reads visible chunks and reuses them across views and frames`, async (context) => {
     const store = fixture(context, version, geo);
-    const reader = await openZarrVolume('https://zarr.invalid', {
+    const reader = await openZarrVolumeReader('https://zarr.invalid', {
       ...store.options,
       maxRequests: 2,
     });
@@ -285,7 +286,10 @@ test('frustum tests retain intersecting boxes and reject fully offscreen boxes',
 
 test('cancelling a view stops waiting immediately and suppresses late progress', async (context) => {
   const store = fixture(context, 3, false);
-  const reader = await openZarrVolume('https://zarr.invalid', { ...store.options, maxRequests: 2 });
+  const reader = await openZarrVolumeReader('https://zarr.invalid', {
+    ...store.options,
+    maxRequests: 2,
+  });
   const request = new AbortController();
   const snapshots = [];
   const rejected = assert.rejects(

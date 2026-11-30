@@ -4,7 +4,7 @@ import { type CellGrid, cellValue } from './cell-grid.js';
  * Merged vertical runs with immutable input arrays that remain owned by the caller.
  * Each run stores [xOffset, yOffset, zStart, zEnd, ground, bin, elevationScale, reserved].
  * XY offsets are relative to the grid origin. Z ends and ground are physical meters.
- * The renderer converts each run to a cuboid; count is the number of runs, not native samples.
+ * The renderer converts each run to a cuboid. Count is the number of runs, not native samples.
  */
 export interface CellMesh {
   readonly grid: CellGrid;
@@ -26,28 +26,29 @@ async function yieldTask(): Promise<void> {
 
 /**
  * Merges adjacent vertical cells with the same display bin. No native gap is bridged.
- * Preparation yields between rows; camera movement does not affect the result.
+ * Preparation yields between rows. Camera movement does not affect the result.
  * Sparse grids keep only finite values with their sorted indices, preserving exact samples and zero values.
  * Keep the returned mesh and its arrays unchanged so layers can reuse their cached attributes.
- * @param bins - Equally sized display bins over valueRange, independent of category visibility.
+ * @param binCount - Number of equally sized display bins over valueRange, independent of category visibility.
  */
 export async function prepareCellMesh(
   grid: CellGrid,
-  bins: number,
+  binCount: number,
   valueRange: readonly [number, number],
   signal?: AbortSignal,
 ): Promise<CellMesh> {
   const [w, h, depth] = grid.dimensions;
   if (
-    !Number.isInteger(bins) ||
-    bins < 1 ||
-    bins > 32 ||
-    !Number.isSafeInteger(grid.valueScale) ||
-    grid.valueScale < 1 ||
+    !Number.isInteger(binCount) ||
+    binCount < 1 ||
+    binCount > 32 ||
+    !Number.isSafeInteger(grid.valueResolutionScale) ||
+    grid.valueResolutionScale < 1 ||
     !valueRange.every(Number.isFinite) ||
     valueRange[1] <= valueRange[0] ||
     !grid.dimensions.every((n) => Number.isSafeInteger(n) && n > 0) ||
-    grid.validity.length !== (grid.validityBits ? Math.ceil((w * h * depth) / 8) : w * h * depth) ||
+    grid.validity.length !==
+      (grid.validityIsBitPacked ? Math.ceil((w * h * depth) / 8) : w * h * depth) ||
     grid.ground.length !== w * h ||
     grid.elevationScales.length !== h ||
     !grid.origin.every(Number.isFinite) ||
@@ -101,8 +102,8 @@ export async function prepareCellMesh(
           ? Math.max(
               0,
               Math.min(
-                bins - 1,
-                Math.floor(((value - valueRange[0]) / (valueRange[1] - valueRange[0])) * bins),
+                binCount - 1,
+                Math.floor(((value - valueRange[0]) / (valueRange[1] - valueRange[0])) * binCount),
               ),
             )
           : -1;
@@ -130,7 +131,7 @@ export async function prepareCellMesh(
   const retained = await compactCellValues(grid, signal);
   return {
     grid: retained,
-    binCount: bins,
+    binCount,
     instances,
     count,
     bytes:

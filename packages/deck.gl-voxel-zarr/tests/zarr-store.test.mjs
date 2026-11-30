@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { get, open, root, withRangeCoalescing } from 'zarrita';
-import { createZarrStore, readConsolidatedCatalog } from '../dist/storage/zarr-store.js';
+import { readConsolidatedCatalog } from '../dist/zarr/catalog.js';
+import { createZarrStore } from '../dist/zarr/store.js';
 
 /** A shard contains two float32 chunks and an index at either allowed location. */
 function shardFixture(indexLocation = 'start') {
@@ -243,7 +244,7 @@ test('opened-store reads keep their starting batch signal across pause and resum
         });
       }),
   };
-  const store = createZarrStore(source, { readSignal: () => batch.signal });
+  const store = createZarrStore(source, { getBatchSignal: () => batch.signal });
   const first = store.get('/value');
   batch.abort(new Error('Batch paused'));
   batch = new AbortController();

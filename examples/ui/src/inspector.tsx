@@ -1,4 +1,4 @@
-import type { ZarrDebugState } from 'deck.gl-voxel-zarr';
+import type { VoxelDebugState } from 'deck.gl-voxel-zarr';
 import { useEffect, useRef, useState } from 'react';
 import { CAMERA_COLORS, drawCameraOverview } from './camera-drawing.js';
 import { CHUNK_COLORS, drawChunkOutlines } from './chunk-drawing.js';
@@ -21,7 +21,7 @@ export interface ChunkInspectorProps {
   };
 }
 
-function signature(state: ZarrDebugState | undefined): string {
+function signature(state: VoxelDebugState | undefined): string {
   return state
     ? `${state.frameIndex}:${state.volumeToClip.join(',')}:${state.cacheBytes}:${state.maxCacheBytes}:${state.reusedView}:${state.chunks.map((chunk) => `${chunk.id}:${chunk.status}:${chunk.priority.toFixed(3)}`).join(';')}`
     : '';
@@ -29,7 +29,7 @@ function signature(state: ZarrDebugState | undefined): string {
 
 /** Shared example inspector, positioned at the top right using the default light shadcn theme. */
 export function ChunkInspector({ view, onClose, onReload, slowRequests }: ChunkInspectorProps) {
-  const [state, setState] = useState<ZarrDebugState>();
+  const [state, setState] = useState<VoxelDebugState>();
   const [unsupportedReader, setUnsupportedReader] = useState(false);
   const [selectionPending, setSelectionPending] = useState(false);
   const [outlines, setOutlines] = useState(true);
@@ -38,7 +38,7 @@ export function ChunkInspector({ view, onClose, onReload, slowRequests }: ChunkI
   const [cameraMode, setCameraMode] = useState<'2d' | '3d'>('3d');
   const canvas = useRef<HTMLCanvasElement>(null);
   const overview = useRef<HTMLCanvasElement>(null);
-  const latest = useRef<ZarrDebugState>(undefined);
+  const latest = useRef<VoxelDebugState>(undefined);
   const previous = useRef('');
   useEffect(() => {
     let drawRequest: number | undefined;

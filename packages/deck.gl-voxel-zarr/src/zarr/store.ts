@@ -5,7 +5,6 @@ import {
   type GetOptions,
   type RangeQuery,
   type Readable,
-  withConsolidatedMetadata,
 } from 'zarrita';
 
 /** A URL-backed Zarr root or an opened store whose transport stays owned by the caller. */
@@ -14,16 +13,16 @@ export type ZarrStoreInput = string | Readable;
 interface StoreOptions {
   readonly fetch?: (request: Request) => Promise<Response>;
   readonly signal?: AbortSignal;
-  readonly readSignal?: () => AbortSignal;
+  /** Gets the current read batch's cancellation signal when a request starts. */
+  readonly getBatchSignal?: () => AbortSignal;
   readonly retry?: boolean;
 }
 
-/** Checks whether external JSON contains an object rather than an array or null. */
-export function record(value: unknown): value is Record<string, unknown> {
+/** Narrows external JSON to an object with named properties. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** Preserves the collection's bounded HTTP retry policy without changing other readers' defaults. */
 async function fetchWithRetries(
   request: Request,
   fetcher: (request: Request) => Promise<Response>,
@@ -58,9 +57,9 @@ async function fetchWithRetries(
 }
 
 /**
- * Normalizes URL and readable inputs without owning or disposing the supplied store.
- * Fetch settings apply only to URLs. Collection readers opt into retries and batch cancellation;
- * other readers keep their existing request policy. Each read keeps its starting batch signal.
+ * Wraps a URL or readable store without taking ownership of the supplied store.
+ * Fetch settings apply to URLs. Each read keeps the batch signal active when it starts.
+ * Readers choose whether to enable the bounded HTTP retry policy.
  */
 export function createZarrStore(input: ZarrStoreInput, options: StoreOptions = {}): AsyncReadable {
   if (typeof input !== 'string' && options.fetch) {
@@ -77,7 +76,7 @@ export function createZarrStore(input: ZarrStoreInput, options: StoreOptions = {
         })
       : input;
   const readOptions = (request?: GetOptions): GetOptions => {
-    const signals = [options.signal, request?.signal, options.readSignal?.()].filter(
+    const signals = [options.signal, request?.signal, options.getBatchSignal?.()].filter(
       (signal): signal is AbortSignal => signal !== undefined,
     );
     const first = signals[0];
@@ -104,32 +103,4 @@ export function createZarrStore(input: ZarrStoreInput, options: StoreOptions = {
         }
       : {}),
   };
-}
-
-/**
- * Uses inline v3 metadata when available and otherwise leaves explicit field opening available.
- * A missing catalog is allowed. HTTP failures and malformed JSON still reject.
- */
-export async function readConsolidatedCatalog(
-  input: AsyncReadable,
-  signal: AbortSignal,
-): Promise<{ store: AsyncReadable; nodes: Record<string, unknown> | undefined }> {
-  const bytes = await input.get('/zarr.json', { signal });
-  const metadata: unknown = bytes ? JSON.parse(new TextDecoder().decode(bytes)) : undefined;
-  let nodes: Record<string, unknown> | undefined;
-  if (record(metadata) && metadata.consolidated_metadata !== undefined) {
-    const catalog = metadata.consolidated_metadata;
-    if (!record(catalog) || !record(catalog.metadata)) {
-      throw new Error('Invalid consolidated Zarr v3 metadata.');
-    }
-    nodes = catalog.metadata;
-  }
-  const cached: AsyncReadable = {
-    get: (path, options) =>
-      path === '/zarr.json' ? Promise.resolve(bytes) : input.get(path, options),
-    ...(input.getRange ? { getRange: input.getRange.bind(input) } : {}),
-  };
-  const store = nodes ? await withConsolidatedMetadata(cached, { format: 'v3' }) : cached;
-  signal.throwIfAborted();
-  return { store, nodes };
 }

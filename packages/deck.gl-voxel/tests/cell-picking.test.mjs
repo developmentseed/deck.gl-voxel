@@ -20,7 +20,7 @@ function grid(overrides = {}) {
     spacing: [1, -1, 5],
     values: new Float32Array([0.11, 0.12, 0.8, 0.8]),
     valueDimensions: [1, 1, 4],
-    valueScale: 1,
+    valueResolutionScale: 1,
     validity: new Uint8Array([1, 1, 1, 1]),
     ground: new Float32Array([1000]),
     elevationScales: new Float32Array([1]),
@@ -43,7 +43,7 @@ test('pointer rays use CSS pixels, flip Y and retain the near-to-far ray paramet
       spacing: [1, 1, 1],
       values: new Float32Array([0.5]),
       valueDimensions: [1, 1, 1],
-      valueScale: 1,
+      valueResolutionScale: 1,
       validity: new Uint8Array([1]),
       ground: new Float32Array([0]),
       elevationScales: new Float32Array([1]),
@@ -53,7 +53,7 @@ test('pointer rays use CSS pixels, flip Y and retain the near-to-far ray paramet
   );
   const hit = pickCellMesh(mesh, ray, 1);
   assert.ok(hit);
-  assert.equal(hit.distance, 0.5);
+  assert.equal(hit.rayParameter, 0.5);
   assert.equal(hit.value, 0.5);
   assert.equal(hit.physicalZ, 0);
 });
@@ -198,7 +198,7 @@ test('picking reports the visible exit when the ray origin is inside a box', asy
   const mesh = await prepareCellMesh(grid(), 10, [0, 1]);
   const ray = { origin: [0.5, -0.5, 950], direction: [0, 0, -1] };
   const exit = pickCellMesh(mesh, ray, 20, 1 << 8);
-  assert.equal(exit.distance, 150);
+  assert.equal(exit.rayParameter, 150);
   assert.equal(exit.physicalZ, 990);
   assert.deepEqual(exit.index, [0, 0, 2]);
   assert.equal(exit.value, Math.fround(0.8));
