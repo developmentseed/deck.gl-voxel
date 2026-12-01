@@ -82,3 +82,37 @@ test('shared cancellation preserves other subscribers and cached results', async
   cache.clear();
   assert.equal(cache.size, 0);
 });
+
+test('clearing rejects shared and queued callers before an uncooperative load finishes', async () => {
+  let finish;
+  const cache = new ChunkCache({
+    maxBytes: 4,
+    maxRequests: 1,
+    load: () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    byteLength: () => 4,
+  });
+  const signal = new AbortController().signal;
+  let rejected = 0;
+  const observe = (key) =>
+    assert.rejects(cache.read(key, signal), (error) => {
+      assert.equal(error.name, 'AbortError');
+      rejected++;
+      return true;
+    });
+  const first = observe('active');
+  const shared = observe('active');
+  await until(() => finish);
+  const queued = observe('queued');
+  await until(() => cache.getStatus('queued') === 'queued');
+  cache.clear();
+  await setImmediate();
+  const rejectedBeforeCompletion = rejected;
+  finish(42);
+  await Promise.all([first, shared, queued]);
+  assert.equal(rejectedBeforeCompletion, 3);
+  assert.equal(cache.size, 0);
+  assert.equal(cache.byteLength, 0);
+});

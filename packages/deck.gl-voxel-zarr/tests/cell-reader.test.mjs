@@ -556,6 +556,138 @@ test('pausing cancels active reads and keeps view changes dormant until resume',
   }
 });
 
+test('failed array metadata is retried without reopening the cell reader', async () => {
+  const data = fixture({}, false);
+  let attempts = 0;
+  const source = await openZarrCellReader(
+    {
+      async get(path, options) {
+        if (path === '/alpha/1/zarr.json' && ++attempts === 1) {
+          throw new Error('Temporary array metadata failure');
+        }
+        return data.store.get(path, options);
+      },
+    },
+    {
+      fields: [data.fields[0]],
+      binCount: 10,
+      valueRange: [0, 1],
+    },
+  );
+  try {
+    source.updateView(
+      new WebMercatorViewport({
+        width: 600,
+        height: 500,
+        longitude: 0,
+        latitude: 0,
+        zoom: 6,
+      }),
+      20,
+    );
+    for (let attempt = 0; attempt < 300 && attempts < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(attempts, 2, 'the failed metadata promise must not be reused');
+    await settled(source);
+    assert.ok(source.getTiles().length > 0);
+    assert.deepEqual(source.getStats().errors, []);
+  } finally {
+    source.dispose();
+  }
+});
+
+test('resuming reuses opened metadata after displayed tiles are removed', async () => {
+  const data = fixture({}, false);
+  const metadataReads = [];
+  const source = await openZarrCellReader(
+    {
+      async get(path, options) {
+        if (path.endsWith('/zarr.json')) {
+          metadataReads.push(path);
+        }
+        return data.store.get(path, options);
+      },
+    },
+    {
+      fields: [data.fields[0]],
+      binCount: 10,
+      valueRange: [0, 1],
+    },
+  );
+  const viewport = new WebMercatorViewport({
+    width: 600,
+    height: 500,
+    longitude: 0,
+    latitude: 0,
+    zoom: 6,
+  });
+  try {
+    source.updateView(viewport, 20);
+    await settled(source);
+    const openedReads = metadataReads.slice();
+    source.setPaused(true);
+    source.updateView(viewport, 20, new Set());
+    source.updateView(viewport, 20, new Set(['alpha']));
+    source.setPaused(false);
+    await settled(source);
+    assert.ok(source.getTiles().length > 0);
+    assert.deepEqual(metadataReads, openedReads);
+  } finally {
+    source.dispose();
+  }
+});
+
+test('resuming replaces unfinished metadata reads from the cancelled batch', async () => {
+  const data = fixture({}, false);
+  let metadataSignal;
+  let attempts = 0;
+  const source = await openZarrCellReader('https://fixture.test/', {
+    fields: [data.fields[0]],
+    binCount: 10,
+    valueRange: [0, 1],
+    fetch: async (request) => {
+      if (new URL(request.url).pathname === '/alpha/1/zarr.json' && ++attempts === 1) {
+        metadataSignal = request.signal;
+        await new Promise((_, reject) => {
+          request.signal.addEventListener('abort', () => reject(request.signal.reason), {
+            once: true,
+          });
+        });
+      }
+      return data.fetch(request);
+    },
+  });
+  try {
+    source.updateView(
+      new WebMercatorViewport({
+        width: 600,
+        height: 500,
+        longitude: 0,
+        latitude: 0,
+        zoom: 6,
+      }),
+      20,
+    );
+    for (let attempt = 0; attempt < 100 && !metadataSignal; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.ok(metadataSignal);
+    source.setPaused(true);
+    source.setPaused(false);
+    assert.equal(metadataSignal.aborted, true);
+    for (let attempt = 0; attempt < 100 && attempts < 2; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(attempts, 2, 'resume must not wait for a retry of the cancelled metadata promise');
+    await settled(source);
+    assert.ok(source.getTiles().length > 0);
+    assert.deepEqual(source.getStats().errors, []);
+  } finally {
+    source.dispose();
+  }
+});
+
 test('temporary failures retain the loaded overview and recover without camera movement', async () => {
   const fixtureData = fixture();
   let remaining = 3;

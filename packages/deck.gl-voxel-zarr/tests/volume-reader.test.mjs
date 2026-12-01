@@ -271,10 +271,16 @@ for (const [version, geo] of [
     assert.deepEqual(
       whole,
       await reference,
-      'completed progressive data agrees with the existing whole-frame reader',
+      'completed progressive data agrees with the whole-frame reader',
     );
+    const nextFrame = await reader.readFrame(1, signal);
+    assert.equal(store.requests.length, 16, 'frame reads reuse decoded view chunks across time');
+    for (let cell = 0; cell < whole.values.length; cell++) {
+      assert.ok(Math.abs(nextFrame.values[cell] - whole.values[cell] - 1000) < 0.01);
+    }
     reader.dispose();
     await assert.rejects(reader.readView(0, { volumeToClip: fullView, signal }), /disposed/);
+    await assert.rejects(reader.readFrame(0, signal), /disposed/);
   });
 }
 

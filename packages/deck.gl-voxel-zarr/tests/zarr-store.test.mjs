@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { get, open, root, withRangeCoalescing } from 'zarrita';
-import { openZarrStore } from '../dist/index.js';
+import { openZarrStore, SourceChunkCache } from '../dist/index.js';
 import { withReadCancellation } from '../dist/storage/store.js';
 import { readStoreMetadata } from '../dist/zarr/metadata.js';
 
@@ -102,6 +102,28 @@ for (const location of ['start', 'end']) {
       fixture.ranges[0],
       location === 'start' ? { offset: 0, length: 32 } : { suffixLength: 32 },
     );
+  });
+
+  test(`source chunks reuse ${location}-index shards without reopening arrays`, async () => {
+    const fixture = shardFixture(location);
+    const cache = new SourceChunkCache({ maxBytes: 16 });
+    const array = cache.wrapArray(await open.v3(root(fixture.store), { kind: 'array' }));
+    try {
+      assert.deepEqual([...(await get(array)).data], [3, 9, 12, 18]);
+      const reads = fixture.ranges.length;
+      assert.equal(cache.byteLength, 16);
+      await get(array);
+      assert.equal(fixture.ranges.length, reads);
+      cache.clear();
+      assert.deepEqual([...(await get(array)).data], [3, 9, 12, 18]);
+      assert.equal(
+        fixture.ranges.length,
+        reads + 2,
+        'Zarrita retains the shard index after chunk eviction',
+      );
+    } finally {
+      cache.dispose();
+    }
   });
 }
 
