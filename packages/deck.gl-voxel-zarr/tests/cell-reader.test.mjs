@@ -159,12 +159,15 @@ function trackInstanceReads(mesh) {
   return () => reads;
 }
 
-test('cell readers and existing catalog access open Icechunk before reading field metadata', async (context) => {
+test('cell readers and existing metadata access open Icechunk before reading field metadata', async (context) => {
   const fixtureData = fixture();
   const opens = [];
   context.mock.method(IcechunkStore, 'open', async (_storage, options) => {
     opens.push(options);
-    return fixtureData.store;
+    return {
+      ...fixtureData.store,
+      listNodes: () => fixtureData.fields.map((field) => ({ path: `/${field.path}` })),
+    };
   });
   const fetch = () => assert.fail('The reader bypassed Icechunk storage');
   const source = await openZarrCellReader('https://fixture.test/repo.icechunk', {
@@ -315,7 +318,7 @@ async function waitFor(predicate) {
   }
 }
 
-test('catalog discovery uses custom fetch and reads metadata without coordinate or payload chunks', async () => {
+test('field discovery uses custom fetch and reads metadata without coordinate or payload chunks', async () => {
   const fixtureData = fixture();
   const paths = [];
   const fields = await discoverMultiscaleFields('https://fixture.test/', {
@@ -333,7 +336,7 @@ test('catalog discovery uses custom fetch and reads metadata without coordinate 
   assert.equal(fixtureData.counts().reads, 0);
 });
 
-test('catalog discovery propagates caller cancellation to the custom fetch', async () => {
+test('field discovery propagates caller cancellation to the custom fetch', async () => {
   const controller = new AbortController();
   let notifyStarted = () => {};
   const started = new Promise((resolve) => {
@@ -353,7 +356,7 @@ test('catalog discovery propagates caller cancellation to the custom fetch', asy
     },
   });
   await started;
-  const reason = new Error('Catalog loading cancelled.');
+  const reason = new Error('Metadata loading cancelled.');
   controller.abort(reason);
   await assert.rejects(discovering, { message: reason.message });
   assert.equal(receivedSignal.aborted, true);
@@ -887,7 +890,7 @@ test('inspector clips displayed contributions while in-flight refinement keeps r
   }
 });
 
-test('opened stores read explicit fields and exact selectors without a consolidated catalog', async (context) => {
+test('opened stores read explicit fields and exact selectors without a consolidated metadata', async (context) => {
   context.mock.method(globalThis, 'fetch', () => {
     throw new Error('Unexpected HTTP request');
   });
@@ -921,7 +924,75 @@ test('opened stores read explicit fields and exact selectors without a consolida
   );
 });
 
-test('a field prefix expands catalog entries while an exact selector keeps one field', async () => {
+test('cell collections expand known paths without requiring consolidated metadata', async () => {
+  const data = fixture({}, false, 'surveys');
+  const reader = await openZarrCellReader(
+    {
+      ...data.store,
+      listPaths: () => ['/surveys/alpha', '/surveys/alpha/0', '/surveys/beta', '/surveys/beta/0'],
+    },
+    {
+      field: 'surveys',
+      verticalCoordinates: 'z',
+      groundElevation: 'ground',
+      validity: 'validity',
+      binCount: 10,
+      valueRange: [0, 1],
+    },
+  );
+  try {
+    assert.deepEqual(
+      reader.fields.map((field) => field.path),
+      ['surveys/alpha', 'surveys/beta'],
+    );
+    reader.updateView(
+      new WebMercatorViewport({ width: 600, height: 500, longitude: 0, latitude: 0, zoom: 15 }),
+      20,
+    );
+    await settled(reader);
+    assert.deepEqual(reader.getStats().errors, []);
+    assert.ok(reader.getTiles().some((tile) => tile.mesh.count > 0));
+  } finally {
+    reader.dispose();
+  }
+});
+
+test('exact cell selection opens group metadata once without listing other paths', async () => {
+  const data = fixture({}, false);
+  const metadataReads = [];
+  const reader = await openZarrCellReader(
+    {
+      async get(path, options) {
+        if (path.endsWith('/zarr.json')) {
+          metadataReads.push(path);
+        }
+        return data.store.get(path, options);
+      },
+      listPaths: () => assert.fail('Exact cell selection must not enumerate paths'),
+    },
+    {
+      field: 'alpha',
+      verticalCoordinates: 'z',
+      groundElevation: 'ground',
+      validity: 'validity',
+      binCount: 10,
+      valueRange: [0, 1],
+    },
+  );
+  try {
+    assert.deepEqual(
+      reader.fields.map((field) => field.path),
+      ['alpha'],
+    );
+    assert.equal(metadataReads.filter((path) => path === '/zarr.json').length, 1);
+    assert.equal(metadataReads.filter((path) => path === '/alpha/zarr.json').length, 1);
+    assert.ok(!metadataReads.some((path) => path.startsWith('/beta/')));
+  } finally {
+    reader.dispose();
+  }
+});
+
+test('a field prefix expands known fields while an exact selector keeps one field', async () => {
   const fixtureData = fixture({}, true, 'surveys');
   for (const [field, expected] of [
     ['surveys', ['surveys/alpha', 'surveys/beta']],
@@ -939,6 +1010,26 @@ test('a field prefix expands catalog entries while an exact selector keeps one f
       reader.fields.map((item) => item.path),
       expected,
     );
+    reader.dispose();
+  }
+});
+
+test('cell readers keep their existing sorted field priority when metadata listing order differs', async () => {
+  const data = fixture({}, true, '', ['beta', 'alpha']);
+  const reader = await openZarrCellReader(data.store, {
+    field: '.',
+    verticalCoordinates: 'z',
+    groundElevation: 'ground',
+    validity: 'validity',
+    binCount: 10,
+    valueRange: [0, 1],
+  });
+  try {
+    assert.deepEqual(
+      reader.fields.map((field) => field.path),
+      ['alpha', 'beta'],
+    );
+  } finally {
     reader.dispose();
   }
 });

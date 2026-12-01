@@ -100,6 +100,56 @@ function resolveFrame(pending, index, value) {
   pending[index].resolve(new Response(new Float32Array([value, value])));
 }
 
+test('volume layers discover a single child field when field is omitted', async (context) => {
+  const metadata = {
+    zarr_format: 3,
+    node_type: 'array',
+    shape: [1, 1, 1],
+    data_type: 'float32',
+    chunk_grid: { name: 'regular', configuration: { chunk_shape: [1, 1, 1] } },
+    chunk_key_encoding: { name: 'default', configuration: { separator: '/' } },
+    codecs: [{ name: 'bytes', configuration: { endian: 'little' } }],
+    fill_value: 0,
+    attributes: {},
+  };
+  const paths = [],
+    values = [],
+    errors = [];
+  context.mock.method(globalThis, 'fetch', async (request) => {
+    const path = new URL(request.url).pathname;
+    paths.push(path);
+    if (path === '/zarr.json') {
+      return Response.json({
+        zarr_format: 3,
+        node_type: 'group',
+        attributes: {},
+        consolidated_metadata: {
+          kind: 'inline',
+          must_understand: false,
+          metadata: { temperature: metadata },
+        },
+      });
+    }
+    if (path === '/temperature/c/0/0/0') {
+      return new Response(new Float32Array([12]));
+    }
+    return new Response(null, { status: 404 });
+  });
+  const layer = mount({
+    sourceOptions: { layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] } },
+    onVolumeLoad: (volume) => values.push(volume),
+    onError: (error) => errors.push(error),
+  });
+  try {
+    await waitFor(() => values.length || errors.length);
+    assert.deepEqual(errors, []);
+    assert.deepEqual([...values[0].values], [12]);
+    assert.deepEqual(paths, ['/zarr.json', '/temperature/c/0/0/0']);
+  } finally {
+    layer.finalizeState();
+  }
+});
+
 for (const storage of [undefined, { type: 'icechunk', branch: 'published' }]) {
   test(`volume layers open Icechunk URLs through ${storage ? 'explicit storage settings' : 'suffix detection'}`, async (context) => {
     const files = new Map([
