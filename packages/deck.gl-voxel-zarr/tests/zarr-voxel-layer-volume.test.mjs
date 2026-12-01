@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { OrbitViewport } from '@deck.gl/core';
+import { IcechunkStore } from 'icechunk-js';
 import { ZarrVoxelLayer } from '../dist/index.js';
 
 const sourceOptions = {
@@ -97,6 +98,64 @@ async function waitFor(predicate) {
 
 function resolveFrame(pending, index, value) {
   pending[index].resolve(new Response(new Float32Array([value, value])));
+}
+
+for (const storage of [undefined, { type: 'icechunk', branch: 'published' }]) {
+  test(`volume layers open Icechunk URLs through ${storage ? 'explicit storage settings' : 'suffix detection'}`, async (context) => {
+    const files = new Map([
+      [
+        '/zarr.json',
+        new TextEncoder().encode(
+          JSON.stringify({
+            zarr_format: 3,
+            node_type: 'array',
+            shape: [1, 1, 1, 2],
+            data_type: 'float32',
+            chunk_grid: { name: 'regular', configuration: { chunk_shape: [1, 1, 1, 2] } },
+            chunk_key_encoding: { name: 'default', configuration: { separator: '/' } },
+            codecs: [{ name: 'bytes', configuration: { endian: 'little' } }],
+            fill_value: 0,
+            attributes: {},
+          }),
+        ),
+      ],
+      ['/c/0/0/0/0', new Uint8Array(new Float32Array([0.25, 0.75]).buffer)],
+    ]);
+    const opens = [],
+      values = [],
+      errors = [];
+    context.mock.method(IcechunkStore, 'open', async (_backend, options) => {
+      opens.push(options);
+      return {
+        get: async (path) => files.get(path),
+        async getRange(path, range) {
+          const bytes = files.get(path);
+          return 'suffixLength' in range
+            ? bytes?.slice(-range.suffixLength)
+            : bytes?.slice(range.offset, range.offset + range.length);
+        },
+      };
+    });
+    context.mock.method(globalThis, 'fetch', () =>
+      assert.fail('The layer bypassed Icechunk storage'),
+    );
+
+    const layer = mount({
+      source: storage ? 'https://fixture.test/repository' : 'https://fixture.test/repo.icechunk',
+      sourceOptions: { ...sourceOptions, ...(storage && { storage }) },
+      onVolumeLoad: (volume) => values.push(volume),
+      onError: (error) => errors.push(error),
+    });
+    try {
+      await waitFor(() => values.length || errors.length);
+      assert.deepEqual(errors, []);
+      assert.equal(opens.length, 1);
+      assert.equal(opens[0].branch, storage?.branch);
+      assert.deepEqual([...values[0].values], [0.25, 0.75]);
+    } finally {
+      layer.finalizeState();
+    }
+  });
 }
 
 test('frame changes cancel stale reads, preserve the reader and forward style without reloading', async (context) => {

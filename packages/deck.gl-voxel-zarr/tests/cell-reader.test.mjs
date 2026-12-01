@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { WebMercatorViewport } from '@deck.gl/core';
 import { worldToLngLat } from '@math.gl/web-mercator';
 import { cellValue } from 'deck.gl-voxel';
+import { IcechunkStore } from 'icechunk-js';
 import { selectOverviewLevelIndex } from '../dist/cells/selection.js';
 import { discoverMultiscaleFields, openZarrCellReader } from '../dist/index.js';
 
@@ -157,6 +158,54 @@ function trackInstanceReads(mesh) {
   });
   return () => reads;
 }
+
+test('cell readers and existing catalog access open Icechunk before reading field metadata', async (context) => {
+  const fixtureData = fixture();
+  const opens = [];
+  context.mock.method(IcechunkStore, 'open', async (_storage, options) => {
+    opens.push(options);
+    return fixtureData.store;
+  });
+  const fetch = () => assert.fail('The reader bypassed Icechunk storage');
+  const source = await openZarrCellReader('https://fixture.test/repo.icechunk', {
+    fields: fixtureData.fields,
+    binCount: 10,
+    valueRange: [0, 1],
+    fetch,
+  });
+  try {
+    assert.deepEqual(
+      source.fields.map((field) => field.path),
+      ['alpha', 'beta'],
+    );
+    source.updateView(
+      new WebMercatorViewport({
+        width: 600,
+        height: 500,
+        longitude: 0,
+        latitude: 0,
+        zoom: 15,
+      }),
+      20,
+    );
+    await settled(source);
+    assert.deepEqual(source.getStats().errors, []);
+    assert.ok(source.getTiles().some((tile) => tile.mesh.count > 0));
+  } finally {
+    source.dispose();
+  }
+
+  const fields = await discoverMultiscaleFields('https://fixture.test/repository', {
+    storage: { type: 'icechunk', tag: 'published' },
+    fetch,
+  });
+  assert.deepEqual(
+    fields.map((field) => field.path),
+    ['alpha', 'beta'],
+  );
+  assert.equal(opens.length, 2);
+  assert.equal(opens[1].tag, 'published');
+});
 
 test(
   'field opening limits concurrency and preserves sorted order after out-of-order reads',
