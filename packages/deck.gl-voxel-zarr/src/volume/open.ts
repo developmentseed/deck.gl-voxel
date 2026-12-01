@@ -13,6 +13,7 @@ import {
 import { createMercatorResampling } from '../projection/mercator-resampling.js';
 import { openZarrStore } from '../storage/open.js';
 import type { ZarrStoreInput } from '../storage/types.js';
+import { openZarrField } from '../zarr/fields.js';
 import {
   hasGeoZarrMetadata,
   type MultiscaleLevel,
@@ -24,13 +25,15 @@ import { readZarrVolumeFrame, VolumeViewReader } from './reader.js';
 import type { Axis, ZarrVolumeLayout, ZarrVolumeReader, ZarrVolumeReaderOptions } from './types.js';
 
 /**
- * Opens a float32 volume from a Zarr v2 or v3 store and reads its metadata and coordinates
- * Use readView to load chunks for the camera or readFrame to load the whole grid
- * GeoZarr supplies map placement, while plain Zarr requires layout
- * @param input - URL or opened readable store. Configure its transport before passing it.
- * @param options - Field, grid geometry and frame size limit
- * @returns A reader that fetches the chunks needed for each requested frame or view
- * @throws {Error} If the field, geometry or selected frame size is unsupported
+ * Opens a float32 volume from Zarr v2 or v3 storage.
+ * Opening reads field metadata and the required coordinates without loading scalar chunks.
+ * Set field to choose an array or GeoZarr group. Omit it only when there is one candidate.
+ * GeoZarr supplies map placement. Plain Zarr requires an explicit layout.
+ * Use readView to load chunks for the camera or readFrame to load the whole grid.
+ * @param input - Root URL or an opened store whose transport is already configured.
+ * @returns A reader that fetches the chunks needed for each requested frame or view.
+ * @throws If field selection is ambiguous or metadata or geometry is unsupported.
+ * @throws If the selected frame exceeds maxCells or a request fails or is cancelled.
  * @see https://zarr-specs.readthedocs.io/en/latest/v3/core/index.html
  * @see https://geozarr.org/conventions.html
  */
@@ -50,9 +53,12 @@ export async function openZarrVolumeReader(
     ...(options.storage && { storage: options.storage }),
     ...(signal && { signal }),
   });
-  const location = root(typeof input === 'string' ? withRangeCoalescing(store) : store);
   const openOptions = signal ? { signal } : {};
-  const node = await open(location.resolve(field), openOptions);
+  const node = await openZarrField(typeof input === 'string' ? withRangeCoalescing(store) : store, {
+    ...openOptions,
+    ...(field !== undefined && { field }),
+  });
+  const location = root(node.store);
   const attributes = await readGeoZarrAttributes(location, node, openOptions);
   const isGeoZarr = hasGeoZarrMetadata(attributes);
 
@@ -100,7 +106,7 @@ export async function openZarrVolumeReader(
     ? await geoZarrField.createResampling(depth)
     : layout && createLayoutResampling(layout, dimensions);
   const scalarArray = array;
-  const fillValue = scalarArray.attrs._FillValue;
+  const fillValue = scalarArray.attrs?._FillValue;
   const noDataValue = typeof fillValue === 'number' ? Math.fround(fillValue) : undefined;
   const geometry: VoxelGeometry = resampling
     ? { dimensions: resampling.dimensions, origin: resampling.origin, spacing: resampling.spacing }
@@ -352,7 +358,7 @@ async function readGeoZarrField(
       if (
         depth < 2 ||
         !(coordinates.is('float32') || coordinates.is('float64')) ||
-        coordinates.attrs.units !== 'm' ||
+        coordinates.attrs?.units !== 'm' ||
         coordinates.shape.length !== 1 ||
         coordinates.shape[0] !== depth
       ) {
@@ -382,7 +388,7 @@ async function readGeoZarrField(
       const sign = verticalPositive === 'down' ? -1 : 1;
       const vertical = { count: depth, origin: (first - step / 2) * sign, spacing: step * sign };
 
-      return createMercatorResampling(resolutionLevel, vertical, array.attrs.valid_support_bbox);
+      return createMercatorResampling(resolutionLevel, vertical, array.attrs?.valid_support_bbox);
     },
   };
 }

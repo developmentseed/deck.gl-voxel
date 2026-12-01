@@ -47,7 +47,7 @@ export type VolumeLoadingLayerProps = Omit<
         context: VolumeReaderLimits,
       ) => Promise<ZarrStoreInput | VolumeReader>);
   /**
-   * URL-source selection passed to {@link openZarrVolumeReader}, defaulting to the root field
+   * Selection passed to {@link openZarrVolumeReader}. Omit field when the store has only one field
    * Custom openers receive only its maxCells fallback through their context
    */
   sourceOptions?: ZarrVolumeSourceOptions;
@@ -135,7 +135,7 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
     coordinateSystem: 'cartesian',
     renderMode: 'volume',
     source: '',
-    sourceOptions: { type: 'object', value: { field: '.' }, equal: equalOptions },
+    sourceOptions: { type: 'object', value: {}, equal: equalOptions },
     fetch: { type: 'function', value: fetchZarrRequest, compare: true },
     loadOptions: { type: 'object', value: {}, equal: equalOptions },
     frameIndex: 0,
@@ -259,7 +259,6 @@ export class VolumeLoadingLayer extends CompositeLayer<VolumeLoadingLayerProps> 
           const reader = isVolumeReader(input)
             ? input
             : await openZarrVolumeReader(input, {
-                field: '.',
                 ...props.sourceOptions,
                 signal,
                 ...(typeof input === 'string'

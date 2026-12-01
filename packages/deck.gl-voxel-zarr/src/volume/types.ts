@@ -39,8 +39,11 @@ export interface ZarrVolumeReaderOptions {
    */
   readonly storage?: ZarrStorageOptions;
 
-  /** Path to the array or GeoZarr field inside the store. Use '.' for the root. */
-  readonly field: string;
+  /**
+   * Path to the array or GeoZarr field inside the store. Use '.' for the root.
+   * Omit to select the only discovered field. Multiple fields require an explicit path.
+   */
+  readonly field?: string;
 
   /**
    * Grid geometry for plain Zarr. Supply it when GeoZarr metadata doesn't describe the grid.

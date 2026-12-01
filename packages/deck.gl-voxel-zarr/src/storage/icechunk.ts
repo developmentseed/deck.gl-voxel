@@ -1,6 +1,6 @@
 import { IcechunkStore, NotFoundError, type Storage, StorageError } from 'icechunk-js';
 import { type AbsolutePath, defineStoreExtension, FetchStore } from 'zarrita';
-import { createHttpFetch } from './store.js';
+import { createFetchHandler } from './store.js';
 import type { OpenZarrStoreOptions, ZarrStorageOptions, ZarrStore } from './types.js';
 
 /**
@@ -9,21 +9,21 @@ import type { OpenZarrStoreOptions, ZarrStorageOptions, ZarrStore } from './type
  * The path listing comes from snapshot metadata without reading scalar data.
  */
 export async function openIcechunkStore(
-  url: URL,
-  reference: Extract<ZarrStorageOptions, { type: 'icechunk' }>,
+  repositoryUrl: URL,
+  storageOptions: Extract<ZarrStorageOptions, { type: 'icechunk' }>,
   options: OpenZarrStoreOptions,
 ): Promise<ZarrStore> {
-  const { type: _type, ...revision } = reference;
-  const referenceValues = Object.values(revision);
+  const { type: _type, ...snapshotSelection } = storageOptions;
+  const selectionValues = Object.values(snapshotSelection);
   if (
-    referenceValues.length > 1 ||
-    referenceValues.some((value) => typeof value !== 'string' || !value.trim())
+    selectionValues.length > 1 ||
+    selectionValues.some((value) => typeof value !== 'string' || !value.trim())
   ) {
     throw new Error('Select one nonempty Icechunk branch, tag or snapshot.');
   }
 
-  const fetcher = createHttpFetch(options);
-  const httpStore = new FetchStore(url, { fetch: fetcher, useSuffixRequest: true });
+  const fetcher = createFetchHandler(options);
+  const httpStore = new FetchStore(repositoryUrl, { fetch: fetcher, useSuffixRequest: true });
   const storage: Storage = {
     async getObject(path, range, request) {
       const key: AbsolutePath = `/${path.replace(/^\/+/, '')}`;
@@ -60,7 +60,7 @@ export async function openIcechunkStore(
   };
 
   const store = await IcechunkStore.open(storage, {
-    ...revision,
+    ...snapshotSelection,
     ...(options.signal && { signal: options.signal }),
     fetchClient: { fetch: (input, init) => fetcher(new Request(input, init)) },
   });

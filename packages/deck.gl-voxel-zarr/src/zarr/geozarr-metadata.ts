@@ -18,23 +18,21 @@ const PROJ_CONVENTION = 'f17cb550-5864-4468-aeb7-f3180cfb622f';
 const CRS_KEYS = ['proj:code', 'proj:wkt2', 'proj:projjson'] as const;
 
 /**
- * Reads the selected array or group's map metadata.
- * Use missing map attributes from an array's direct parent. The parent's resolution levels
- * apply when the group itself is selected.
- *
- * @param location - Zarr store root.
- * @param node - Selected array or group.
- * @param options - Cancellation for the parent metadata lookup.
- * @returns The combined attributes used to recognize and open a GeoZarr field.
- * @throws {Error} If a request for the parent fails. An absent parent is allowed.
+ * Reads map attributes from the selected node and its direct parent.
+ * An array inherits only missing spatial and projection attributes from that parent.
+ * Its own projection replaces the parent's CRS even when they use different representations.
+ * Group attributes are returned without inheritance. Missing attributes default to an empty object.
+ * @param location - Store root used to resolve the direct parent.
+ * @throws If reading the parent fails. An absent parent is allowed.
  */
 export async function readGeoZarrAttributes(
   location: Location<Readable>,
   node: ZarrArray<DataType> | Group<Readable>,
   options: { signal?: AbortSignal },
 ): Promise<Attributes> {
+  const attributes = node.attrs ?? {};
   if (node.kind === 'group' || node.path === '/') {
-    return node.attrs;
+    return attributes;
   }
 
   const parentPath = node.path.slice(0, node.path.lastIndexOf('/')) || '/';
@@ -53,13 +51,13 @@ export async function readGeoZarrAttributes(
     ),
   );
 
-  if (CRS_KEYS.some((key) => Object.hasOwn(node.attrs, key))) {
+  if (CRS_KEYS.some((key) => Object.hasOwn(attributes, key))) {
     for (const key of CRS_KEYS) {
       delete inherited[key];
     }
   }
 
-  return { ...inherited, ...node.attrs };
+  return { ...inherited, ...attributes };
 }
 
 /**

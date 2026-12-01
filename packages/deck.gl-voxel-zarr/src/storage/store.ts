@@ -6,13 +6,14 @@ interface ReadCancellationOptions {
   readonly signal?: AbortSignal;
   /**
    * Returns the cancellation signal for the batch that starts a read.
+   * A batch is a group of reads that the reader can cancel together.
    * A resumed reader can supply a new batch signal without replacing the store.
    */
   readonly getBatchSignal?: () => AbortSignal;
 }
 
 /** Creates a fetch handler with optional retries for URL-backed stores. */
-export function createHttpFetch(
+export function createFetchHandler(
   options: Pick<OpenZarrStoreOptions, 'fetch' | 'retry'>,
 ): (request: Request) => Promise<Response> {
   const fetcher = options.fetch ?? globalThis.fetch;
@@ -69,32 +70,32 @@ export function withReadCancellation(
   store: Exclude<ZarrStoreInput, string>,
   options: ReadCancellationOptions = {},
 ): ZarrStore {
-  const readOptions = (request?: GetOptions): GetOptions => {
-    const signals = [options.signal, request?.signal, options.getBatchSignal?.()].filter(
+  const getReadOptions = (readOptions?: GetOptions): GetOptions => {
+    const signals = [options.signal, readOptions?.signal, options.getBatchSignal?.()].filter(
       (signal): signal is AbortSignal => signal !== undefined,
     );
     const first = signals[0];
     return {
-      ...request,
+      ...readOptions,
       ...(first && { signal: signals.length === 1 ? first : AbortSignal.any(signals) }),
     };
   };
   const getRange = store.getRange?.bind(store);
   const extendStore = defineStoreExtension(() => ({
-    async get(path, request) {
-      const settings = readOptions(request);
-      settings.signal?.throwIfAborted();
-      const bytes = await store.get(path, settings);
-      settings.signal?.throwIfAborted();
+    async get(path, readOptions) {
+      const combinedOptions = getReadOptions(readOptions);
+      combinedOptions.signal?.throwIfAborted();
+      const bytes = await store.get(path, combinedOptions);
+      combinedOptions.signal?.throwIfAborted();
       return bytes;
     },
     ...(getRange
       ? {
-          async getRange(path: AbsolutePath, range: RangeQuery, request?: GetOptions) {
-            const settings = readOptions(request);
-            settings.signal?.throwIfAborted();
-            const bytes = await getRange(path, range, settings);
-            settings.signal?.throwIfAborted();
+          async getRange(path: AbsolutePath, range: RangeQuery, readOptions?: GetOptions) {
+            const combinedOptions = getReadOptions(readOptions);
+            combinedOptions.signal?.throwIfAborted();
+            const bytes = await getRange(path, range, combinedOptions);
+            combinedOptions.signal?.throwIfAborted();
             return bytes;
           },
         }

@@ -35,5 +35,10 @@ export type {
   ZarrVolumeReader,
   ZarrVolumeReaderOptions,
 } from './volume/types.js';
-export { discoverMultiscaleFields } from './zarr/catalog.js';
+export {
+  discoverMultiscaleFields,
+  discoverZarrFields,
+  openZarrField,
+  type ZarrNode,
+} from './zarr/fields.js';
 export { ZarrVoxelLayer, type ZarrVoxelLayerProps } from './zarr-voxel-layer.js';

@@ -5,7 +5,7 @@ import { inspect } from 'node:util';
 import { get, open, root, withRangeCoalescing } from 'zarrita';
 import { openZarrStore } from '../dist/index.js';
 import { withReadCancellation } from '../dist/storage/store.js';
-import { readConsolidatedCatalog } from '../dist/zarr/catalog.js';
+import { readStoreMetadata } from '../dist/zarr/metadata.js';
 
 /** A shard contains two float32 chunks and an index at either allowed location. */
 function shardFixture(indexLocation = 'start') {
@@ -196,24 +196,21 @@ test('plain opened stores keep optional range support and caller ownership', asy
   await assert.rejects(store.get('/value', { signal: controller.signal }), /Read cancelled/);
 });
 
-test('missing catalogs are optional while malformed metadata and transport failures reject', async () => {
+test('consolidated metadata is optional while malformed metadata and transport failures reject', async () => {
   const signal = new AbortController().signal;
   assert.equal(
-    (await readConsolidatedCatalog(withReadCancellation(new Map()), signal)).nodes,
+    (await readStoreMetadata(withReadCancellation(new Map()), signal)).format,
     undefined,
   );
   const malformed = new Map([['/zarr.json', new TextEncoder().encode('{invalid')]]);
-  await assert.rejects(
-    readConsolidatedCatalog(withReadCancellation(malformed), signal),
-    SyntaxError,
-  );
+  await assert.rejects(readStoreMetadata(withReadCancellation(malformed), signal), SyntaxError);
   const broken = {
     get: async () => {
       throw new Error('Storage unavailable');
     },
   };
   await assert.rejects(
-    readConsolidatedCatalog(withReadCancellation(broken), signal),
+    readStoreMetadata(withReadCancellation(broken), signal),
     /Storage unavailable/,
   );
 });

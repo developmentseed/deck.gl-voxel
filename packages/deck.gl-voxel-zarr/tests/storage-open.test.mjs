@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { IcechunkStore, NotFoundError } from 'icechunk-js';
 import { openZarrStore } from '../dist/index.js';
 import { withReadCancellation } from '../dist/storage/store.js';
-import { readConsolidatedCatalog } from '../dist/zarr/catalog.js';
+import { readStoreMetadata } from '../dist/zarr/metadata.js';
 
 test('known metadata paths survive opening and wrapping without reading values', async (context) => {
   const source = {
@@ -45,7 +45,7 @@ test('metadata caching retains listing without using it to discover fields', asy
         return ['/', '/temperature'];
       },
     });
-    const cached = await readConsolidatedCatalog(store, new AbortController().signal);
+    const cached = await readStoreMetadata(store, new AbortController().signal);
     assert.equal(listings, 0);
     assert.deepEqual(cached.store.listPaths(), ['/', '/temperature']);
     assert.equal(listings, 1);

@@ -1,5 +1,5 @@
 import { FetchStore } from 'zarrita';
-import { createHttpFetch, withReadCancellation } from './store.js';
+import { createFetchHandler, withReadCancellation } from './store.js';
 import type {
   OpenZarrStoreOptions,
   ZarrStorageOptions,
@@ -40,24 +40,24 @@ export async function openZarrStore(
     );
   }
 
-  const storage: ZarrStorageOptions =
+  const storageOptions: ZarrStorageOptions =
     options.storage ??
     (url.pathname.replace(/\/+$/, '').endsWith('.icechunk')
       ? { type: 'icechunk' }
       : { type: 'zarr' });
 
-  if (storage.type === 'zarr') {
+  if (storageOptions.type === 'zarr') {
     return withReadCancellation(
-      new FetchStore(url, { fetch: createHttpFetch(options), useSuffixRequest: true }),
+      new FetchStore(url, { fetch: createFetchHandler(options), useSuffixRequest: true }),
     );
   }
 
-  if (storage.type !== 'icechunk') {
+  if (storageOptions.type !== 'icechunk') {
     throw new Error('Storage type must be zarr or icechunk.');
   }
 
   const { openIcechunkStore } = await import('./icechunk.js');
   options.signal?.throwIfAborted();
 
-  return withReadCancellation(await openIcechunkStore(url, storage, options));
+  return withReadCancellation(await openIcechunkStore(url, storageOptions, options));
 }

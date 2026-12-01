@@ -1,4 +1,4 @@
-import type { AsyncReadable, Readable } from 'zarrita';
+import type { AsyncReadable, Listable, Readable } from 'zarrita';
 
 /**
  * Reads encoded Zarr data by key.
@@ -6,8 +6,11 @@ import type { AsyncReadable, Readable } from 'zarrita';
  * Stores that support partial reads also provide getRange.
  */
 export interface ZarrStore extends AsyncReadable {
+  /** Lists the metadata entries known to Zarrita's consolidated metadata extension. */
+  readonly contents?: Listable<AsyncReadable>['contents'];
+
   /**
-   * Lists the arrays and groups already known to this store.
+   * Our adapters use this optional discovery hook to list array and group paths.
    * Paths start at the store root. Listing does not read array chunks.
    * Stores without a known list of paths leave this method undefined.
    */
@@ -19,7 +22,7 @@ export interface ZarrStore extends AsyncReadable {
  * Configure HTTP settings on an opened store before passing it to a reader.
  * The caller keeps ownership of that store.
  */
-export type ZarrStoreInput = string | (Readable & Pick<ZarrStore, 'listPaths'>);
+export type ZarrStoreInput = string | (Readable & Pick<ZarrStore, 'contents' | 'listPaths'>);
 
 /**
  * Chooses the Icechunk snapshot to read. A snapshot is a fixed version of a repository.
@@ -32,10 +35,10 @@ export type IcechunkReference =
   | { readonly snapshot: string; readonly branch?: never; readonly tag?: never };
 
 /**
- * Chooses direct HTTP access to Zarr keys or an Icechunk repository.
- * Both backends provide Zarr metadata and encoded chunk bytes.
+ * Storage-opening options used by this package.
+ * The zarr choice reads keys directly over HTTP. The icechunk choice opens one snapshot.
  * Icechunk opens the main branch unless a different revision is selected.
- * This setting only controls storage. Field selection happens in the reader.
+ * Field selection happens after storage opens.
  */
 export type ZarrStorageOptions =
   | { readonly type: 'zarr' }

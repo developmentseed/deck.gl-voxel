@@ -1,9 +1,10 @@
-import { get, open, root } from 'zarrita';
+import { type Group, get, open, root } from 'zarrita';
 import { openZarrStore } from '../storage/open.js';
 import { withReadCancellation } from '../storage/store.js';
-import type { ZarrStoreInput } from '../storage/types.js';
-import { isRecord, readConsolidatedCatalog } from '../zarr/catalog.js';
+import type { ZarrStore, ZarrStoreInput } from '../storage/types.js';
+import { discoverStoreFields } from '../zarr/fields.js';
 import { parseGeoZarrMetadata } from '../zarr/geozarr-metadata.js';
+import { type MetadataReadResult, readStoreMetadata } from '../zarr/metadata.js';
 import { CellReader } from './reader.js';
 import type { CellField, CellFieldOptions, ZarrCellReaderOptions } from './types.js';
 
@@ -67,17 +68,31 @@ export async function openZarrCellReader(
     ...(options.storage && { storage: options.storage }),
     ...(typeof input === 'string' && { retry: true }),
   });
-  const { store, nodes } = await readConsolidatedCatalog(
+  const metadataResult = await readStoreMetadata(
     withReadCancellation(openedStore, {
       signal,
       getBatchSignal: () => readBatch.controller.signal,
     }),
     signal,
   );
+  const { store } = metadataResult;
   const fields: CellField[] = [];
-  const fieldOptions = 'fields' in options ? options.fields : selectFields(options, nodes);
+  const groups =
+    'fields' in options ? [] : await selectCellGroups(metadataResult, options.field, signal);
+  const groupsByPath = new Map(groups.map((group) => [group.path, group]));
+  const fieldOptions =
+    'fields' in options
+      ? options.fields
+      : groups.map((group) => ({
+          path: group.path.slice(1) || '.',
+          verticalCoordinates: options.verticalCoordinates,
+          groundElevation: options.groundElevation,
+          validity: options.validity,
+        }));
   const openField = async (config: CellFieldOptions): Promise<CellField> => {
-    const node = await open.v3(root(store).resolve(config.path), { kind: 'group', signal });
+    const location = root(store).resolve(config.path);
+    const node =
+      groupsByPath.get(location.path) ?? (await open.v3(location, { kind: 'group', signal }));
     const metadata = parseGeoZarrMetadata(node.attrs);
     const nativeLevel = metadata.levels[0];
     if (
@@ -179,32 +194,18 @@ export async function openZarrCellReader(
 }
 
 /**
- * Finds fields under a selected group using the consolidated catalog.
- * Without a catalog the supplied path is treated as a single field.
+ * Expands a collection path through shared field discovery.
+ * An exact field path also works when the store cannot list children.
  */
-function selectFields(
-  options: Extract<ZarrCellReaderOptions, { readonly field: string }>,
-  nodes: Record<string, unknown> | undefined,
-): readonly CellFieldOptions[] {
-  const path = options.field.replace(/^\/+|\/+$/g, '').replace(/^\.$/, '');
-  let paths = [path || '.'];
-  if (nodes) {
-    const fields = Object.entries(nodes).flatMap(([candidate, node]) =>
-      isRecord(node) && isRecord(node.attributes) && isRecord(node.attributes.multiscales)
-        ? [candidate]
-        : [],
-    );
-    paths = fields.includes(path)
-      ? [path]
-      : fields.filter((candidate) => !path || candidate.startsWith(`${path}/`));
-    if (!paths.length) {
-      throw new Error('No GeoZarr multiscale fields match the selected field or group.');
-    }
+async function selectCellGroups(
+  metadataResult: MetadataReadResult,
+  path: string,
+  signal: AbortSignal,
+): Promise<readonly Group<ZarrStore>[]> {
+  const fields = await discoverStoreFields(metadataResult, path, signal);
+  const groups = fields.filter((field) => field.kind === 'group');
+  if (!groups.length) {
+    throw new Error('No GeoZarr multiscale fields match the selected field or group.');
   }
-  return paths.map((path) => ({
-    path,
-    verticalCoordinates: options.verticalCoordinates,
-    groundElevation: options.groundElevation,
-    validity: options.validity,
-  }));
+  return groups;
 }

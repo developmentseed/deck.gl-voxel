@@ -11,7 +11,7 @@ import {
 } from 'zarrita';
 import { openZarrStore } from '../dist/index.js';
 import { withReadCancellation } from '../dist/storage/store.js';
-import { readConsolidatedCatalog } from '../dist/zarr/catalog.js';
+import { readStoreMetadata } from '../dist/zarr/metadata.js';
 
 function fixture() {
   const array = {
@@ -51,7 +51,7 @@ test('Zarrita contents survives opening and metadata caching', async () => {
   const opened = await openZarrStore(consolidated);
 
   assert.deepEqual(opened.contents(), expected);
-  const cached = await readConsolidatedCatalog(opened, new AbortController().signal);
+  const cached = await readStoreMetadata(opened, new AbortController().signal);
   assert.deepEqual(cached.store.contents(), expected);
   assert.deepEqual((await openZarrStore(cached.store)).contents(), expected);
 });
@@ -69,7 +69,7 @@ test('array extensions still run when an array is opened through our store wrapp
   const withScaling = defineStoreExtension(() => ({ arrayExtensions: [scaleValues] }));
   const extended = withScaling(store);
   const opened = await openZarrStore(extended);
-  const cached = await readConsolidatedCatalog(opened, new AbortController().signal);
+  const cached = await readStoreMetadata(opened, new AbortController().signal);
 
   assert.deepEqual(cached.store.arrayExtensions, [scaleValues]);
   const array = await open.v3(root(cached.store).resolve('/temperature'), { kind: 'array' });
