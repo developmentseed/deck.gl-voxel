@@ -20,11 +20,12 @@
     }
   },
   "dependencies": {
-    "deck.gl-voxel": "workspace:*",
     "@developmentseed/geozarr": "0.10.0",
+    "@math.gl/core": "4.1.0",
     "@math.gl/web-mercator": "4.1.0",
-    "zarrita": "0.7.7",
-    "@math.gl/core": "4.1.0"
+    "deck.gl-voxel": "workspace:*",
+    "icechunk-js": "0.7.1",
+    "zarrita": "0.7.7"
   },
   "peerDependencies": {
     "@deck.gl/core": "9.4.2"

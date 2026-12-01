@@ -222,6 +222,9 @@ importers:
       deck.gl-voxel:
         specifier: workspace:*
         version: link:../deck.gl-voxel
+      icechunk-js:
+        specifier: 0.7.1
+        version: 0.7.1(zarrita@0.7.7)
       zarrita:
         specifier: 0.7.7
         version: 0.7.7

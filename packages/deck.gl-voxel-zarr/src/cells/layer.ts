@@ -3,7 +3,7 @@ import { type VoxelCellLayerProps, VoxelLayer } from 'deck.gl-voxel';
 import { equalFieldSelection, equalOptions } from '../deck/prop-comparison.js';
 import type { ZarrFetch, ZarrLoadOptions } from '../deck/zarr-request.js';
 import { createZarrTransport } from '../deck/zarr-request.js';
-import type { ZarrStoreInput } from '../zarr/store.js';
+import type { ZarrStoreInput } from '../storage/types.js';
 import { openZarrCellReader } from './open.js';
 import type { CellReader } from './reader.js';
 import type { ZarrCellReaderOptions } from './types.js';

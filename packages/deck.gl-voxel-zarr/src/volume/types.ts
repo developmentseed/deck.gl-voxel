@@ -2,6 +2,7 @@ import type { Vector3, VoxelData, VoxelGeometry } from 'deck.gl-voxel';
 import type { Array as ZarrArray } from 'zarrita';
 import type { VoxelDebugState } from '../diagnostics.js';
 import type { MercatorResamplingPlan } from '../projection/mercator-resampling.js';
+import type { ZarrStorageOptions } from '../storage/types.js';
 
 /** Labels for the stored array's dimensions. */
 export type Axis = 'x' | 'y' | 'z' | 'time' | null;
@@ -31,6 +32,13 @@ export interface ZarrVolumeLayout {
 
 /** Selects a Zarr array or a GeoZarr field. */
 export interface ZarrVolumeReaderOptions {
+  /**
+   * Chooses the storage type when the input is a URL.
+   * For Icechunk this also chooses which repository snapshot to open.
+   * Leave this unset when passing a store that is already open.
+   */
+  readonly storage?: ZarrStorageOptions;
+
   /** Path to the array or GeoZarr field inside the store. Use '.' for the root. */
   readonly field: string;
 

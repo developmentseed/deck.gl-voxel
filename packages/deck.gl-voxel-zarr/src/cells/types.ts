@@ -1,6 +1,7 @@
 import type { GeoZarrMetadata } from '@developmentseed/geozarr';
 import type { CellGrid, CellMesh, Vector3 } from 'deck.gl-voxel';
 import type { Chunk } from 'zarrita';
+import type { ZarrStorageOptions } from '../storage/types.js';
 
 /** Field group path and its relative paths for physical Z, ground elevations and native validity. */
 export interface CellFieldOptions {
@@ -41,6 +42,13 @@ export interface CellTile {
 
 /** Concurrency and retained CPU budgets. The application reports displayed GPU buffers separately. */
 interface CellReaderSettings {
+  /**
+   * Chooses the storage type when the input is a URL.
+   * For Icechunk this also chooses which repository snapshot to open.
+   * Leave this unset when passing a store that is already open.
+   */
+  readonly storage?: ZarrStorageOptions;
+
   /** Number of opaque display categories, from 1 to 32. */
   readonly binCount: number;
   /** Increasing finite scalar range mapped to the first and last display categories. */

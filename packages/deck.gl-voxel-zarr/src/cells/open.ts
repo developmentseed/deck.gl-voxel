@@ -1,22 +1,43 @@
 import { get, open, root } from 'zarrita';
-import { readConsolidatedCatalog } from '../zarr/catalog.js';
+import { openZarrStore } from '../storage/open.js';
+import { withReadCancellation } from '../storage/store.js';
+import type { ZarrStoreInput } from '../storage/types.js';
+import { isRecord, readConsolidatedCatalog } from '../zarr/catalog.js';
 import { parseGeoZarrMetadata } from '../zarr/geozarr-metadata.js';
-import { createZarrStore, isRecord, type ZarrStoreInput } from '../zarr/store.js';
 import { CellReader } from './reader.js';
 import type { CellField, CellFieldOptions, ZarrCellReaderOptions } from './types.js';
 
+/**
+ * Converts EPSG:3857 map meters to deck.gl's internal XY coordinates.
+ * deck.gl calls these common coordinates and its projected world is 512 units wide.
+ * Web Mercator's projected world width is 2 * PI * 6378137 meters.
+ * The value 6378137 is the WGS84 equatorial radius in meters.
+ * Multiplying by this ratio converts projected meters to deck.gl units.
+ */
 const MERCATOR_TO_COMMON = 512 / (2 * Math.PI * 6378137);
+
+/**
+ * Limits how many fields can load metadata and height coordinates at the same time.
+ * Each field can start several HTTP requests during opening.
+ * This startup limit is separate from maxRequests which limits later chunk reads.
+ */
 const FIELD_OPEN_CONCURRENCY = 27;
 
 /**
- * Opens north-up, pixel-registered Web Mercator fields with uniform positive-up meter Z coordinates.
- * Opens up to 27 fields concurrently, preserving field-path order.
- * Failure or cancellation aborts outstanding startup reads.
- * The returned reader owns its CPU caches and cancellation while the supplied store remains caller-owned.
- * @param input - Store root URL or an opened store with caller-configured transport.
- * @param options - Supported cell-field paths, display bins and CPU loading limits.
- * @returns An opened reader whose disposal releases its retained CPU data.
- * @throws {Error} If field metadata, coordinates, display bins or budgets are invalid.
+ * Opens a collection of GeoZarr fields for cell rendering.
+ * The data can come from HTTP Zarr storage or an Icechunk repository.
+ * Each field must have GeoZarr map metadata.
+ * Fields must use a north-up EPSG:3857 grid with pixel registration.
+ * Z coordinates must be evenly spaced heights in meters that increase upward.
+ *
+ * Opening reads each field's metadata and Z coordinates.
+ * Scalar chunks load when updateView selects tiles for the camera.
+ * The reader owns its caches. Call dispose to cancel its reads and release those caches.
+ * Passing an opened store does not transfer ownership of that store.
+ * @param input - Root URL or a store whose HTTP settings are already configured.
+ * @throws If field metadata or coordinates are unsupported.
+ * @throws If display settings or cache limits are invalid.
+ * @throws If opening fails or is cancelled.
  */
 export async function openZarrCellReader(
   input: ZarrStoreInput,
@@ -40,12 +61,16 @@ export async function openZarrCellReader(
     ? AbortSignal.any([controller.signal, options.signal])
     : controller.signal;
   const readBatch = { controller: new AbortController() };
+  const openedStore = await openZarrStore(input, {
+    signal,
+    ...(options.fetch && { fetch: options.fetch }),
+    ...(options.storage && { storage: options.storage }),
+    ...(typeof input === 'string' && { retry: true }),
+  });
   const { store, nodes } = await readConsolidatedCatalog(
-    createZarrStore(input, {
+    withReadCancellation(openedStore, {
       signal,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
       getBatchSignal: () => readBatch.controller.signal,
-      retry: true,
     }),
     signal,
   );
@@ -117,6 +142,8 @@ export async function openZarrCellReader(
       metadata,
       options: config,
       dimensions: [nativeLevel.arrayWidth, nativeLevel.arrayHeight, verticalValues.data.length],
+      // EPSG:3857 is centered at zero. Shift by half the projected world width
+      // before converting to deck.gl's 0 to 512 XY range.
       origin: [
         (nativeLevel.affine[2] + Math.PI * 6378137) * MERCATOR_TO_COMMON,
         (nativeLevel.affine[5] + Math.PI * 6378137) * MERCATOR_TO_COMMON,
@@ -151,7 +178,10 @@ export async function openZarrCellReader(
   return new CellReader(store, fields, options, controller, readBatch);
 }
 
-/** Expands a group prefix only when the catalog can enumerate its fields. */
+/**
+ * Finds fields under a selected group using the consolidated catalog.
+ * Without a catalog the supplied path is treated as a single field.
+ */
 function selectFields(
   options: Extract<ZarrCellReaderOptions, { readonly field: string }>,
   nodes: Record<string, unknown> | undefined,

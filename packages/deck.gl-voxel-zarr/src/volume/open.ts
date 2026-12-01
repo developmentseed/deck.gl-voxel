@@ -11,13 +11,14 @@ import {
   type Array as ZarrArray,
 } from 'zarrita';
 import { createMercatorResampling } from '../projection/mercator-resampling.js';
+import { openZarrStore } from '../storage/open.js';
+import type { ZarrStoreInput } from '../storage/types.js';
 import {
   hasGeoZarrMetadata,
   type MultiscaleLevel,
   parseGeoZarrMetadata,
   readGeoZarrAttributes,
 } from '../zarr/geozarr-metadata.js';
-import { createZarrStore, type ZarrStoreInput } from '../zarr/store.js';
 import { DEFAULT_MAX_CELLS } from './limits.js';
 import { readZarrVolumeFrame, VolumeViewReader } from './reader.js';
 import type { Axis, ZarrVolumeLayout, ZarrVolumeReader, ZarrVolumeReaderOptions } from './types.js';
@@ -44,7 +45,11 @@ export async function openZarrVolumeReader(
     throw new Error('maxCells must be a positive safe integer.');
   }
 
-  const store = createZarrStore(input, { ...(options.fetch ? { fetch: options.fetch } : {}) });
+  const store = await openZarrStore(input, {
+    ...(options.fetch && { fetch: options.fetch }),
+    ...(options.storage && { storage: options.storage }),
+    ...(signal && { signal }),
+  });
   const location = root(typeof input === 'string' ? withRangeCoalescing(store) : store);
   const openOptions = signal ? { signal } : {};
   const node = await open(location.resolve(field), openOptions);

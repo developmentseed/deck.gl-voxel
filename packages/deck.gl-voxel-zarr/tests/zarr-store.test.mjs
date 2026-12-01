@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { inspect } from 'node:util';
 import { get, open, root, withRangeCoalescing } from 'zarrita';
+import { openZarrStore } from '../dist/index.js';
+import { withReadCancellation } from '../dist/storage/store.js';
 import { readConsolidatedCatalog } from '../dist/zarr/catalog.js';
-import { createZarrStore } from '../dist/zarr/store.js';
 
 /** A shard contains two float32 chunks and an index at either allowed location. */
 function shardFixture(indexLocation = 'start') {
@@ -95,7 +96,7 @@ function deferredShard() {
 for (const location of ['start', 'end']) {
   test(`Zarrita decodes ${location}-index shards through the readable-store boundary`, async () => {
     const fixture = shardFixture(location);
-    const array = await open.v3(root(createZarrStore(fixture.store)), { kind: 'array' });
+    const array = await open.v3(root(withReadCancellation(fixture.store)), { kind: 'array' });
     assert.deepEqual([...(await get(array)).data], [3, 9, 12, 18]);
     assert.deepEqual(
       fixture.ranges[0],
@@ -106,7 +107,7 @@ for (const location of ['start', 'end']) {
 
 test('cancelling one shard-index consumer preserves another consumer and its payload', async () => {
   const fixture = deferredShard();
-  const array = await open.v3(root(createZarrStore(fixture.store)), { kind: 'array' });
+  const array = await open.v3(root(withReadCancellation(fixture.store)), { kind: 'array' });
   const first = new AbortController(),
     second = new AbortController();
   const cancelled = array.getChunk([0], { signal: first.signal });
@@ -123,7 +124,7 @@ test('cancelling one shard-index consumer preserves another consumer and its pay
 
 test('cancelling every shard-index consumer aborts the shared read and permits a retry', async () => {
   const fixture = deferredShard();
-  const array = await open.v3(root(createZarrStore(fixture.store)), { kind: 'array' });
+  const array = await open.v3(root(withReadCancellation(fixture.store)), { kind: 'array' });
   const first = new AbortController(),
     second = new AbortController();
   const a = array.getChunk([0], { signal: first.signal });
@@ -144,7 +145,7 @@ test('cancelling every shard-index consumer aborts the shared read and permits a
 test('coalesced byte reads keep other consumers active when one caller cancels', async () => {
   const requests = [];
   const store = withRangeCoalescing(
-    createZarrStore({
+    withReadCancellation({
       get: async () => undefined,
       getRange: (_path, range, options) =>
         new Promise((resolve) => requests.push({ range, signal: options.signal, resolve })),
@@ -166,21 +167,19 @@ test('coalesced byte reads keep other consumers active when one caller cancels',
 
 test('HTTP retry errors keep the response status without including the source URL', async () => {
   let attempts = 0;
-  await assert.rejects(
-    createZarrStore('https://fixture.test/private-data/', {
-      retry: true,
-      fetch: async () => {
-        attempts++;
-        return new Response(null, { status: 503 });
-      },
-    }).get('/zarr.json'),
-    (error) => {
-      assert.equal(error.message, 'Zarr request failed after three attempts.');
-      assert.equal(error.cause.message, 'HTTP 503');
-      assert.doesNotMatch(inspect(error), /fixture\.test|private-data/);
-      return true;
+  const store = await openZarrStore('https://fixture.test/private-data/', {
+    retry: true,
+    fetch: async () => {
+      attempts++;
+      return new Response(null, { status: 503 });
     },
-  );
+  });
+  await assert.rejects(store.get('/zarr.json'), (error) => {
+    assert.equal(error.message, 'Zarr request failed after three attempts.');
+    assert.equal(error.cause.message, 'HTTP 503');
+    assert.doesNotMatch(inspect(error), /fixture\.test|private-data/);
+    return true;
+  });
   assert.equal(attempts, 3);
 });
 
@@ -189,40 +188,39 @@ test('plain opened stores keep optional range support and caller ownership', asy
   source.dispose = () => {
     throw new Error('Caller-owned store disposed');
   };
-  const store = createZarrStore(source);
+  const store = withReadCancellation(source);
   assert.equal(store.getRange, undefined);
   assert.deepEqual(await store.get('/value'), new Uint8Array([7]));
   const controller = new AbortController();
   controller.abort(new Error('Read cancelled'));
   await assert.rejects(store.get('/value', { signal: controller.signal }), /Read cancelled/);
-  assert.throws(
-    () => createZarrStore(source, { fetch: globalThis.fetch }),
-    /Configure fetch on the opened store/,
-  );
 });
 
 test('missing catalogs are optional while malformed metadata and transport failures reject', async () => {
   const signal = new AbortController().signal;
   assert.equal(
-    (await readConsolidatedCatalog(createZarrStore(new Map()), signal)).nodes,
+    (await readConsolidatedCatalog(withReadCancellation(new Map()), signal)).nodes,
     undefined,
   );
   const malformed = new Map([['/zarr.json', new TextEncoder().encode('{invalid')]]);
-  await assert.rejects(readConsolidatedCatalog(createZarrStore(malformed), signal), SyntaxError);
+  await assert.rejects(
+    readConsolidatedCatalog(withReadCancellation(malformed), signal),
+    SyntaxError,
+  );
   const broken = {
     get: async () => {
       throw new Error('Storage unavailable');
     },
   };
   await assert.rejects(
-    readConsolidatedCatalog(createZarrStore(broken), signal),
+    readConsolidatedCatalog(withReadCancellation(broken), signal),
     /Storage unavailable/,
   );
 });
 
 test('default URL transport does not add collection retries', async () => {
   let attempts = 0;
-  const store = createZarrStore('https://fixture.test/', {
+  const store = await openZarrStore('https://fixture.test/', {
     fetch: async () => {
       attempts++;
       return new Response(null, { status: 503 });
@@ -244,7 +242,7 @@ test('opened-store reads keep their starting batch signal across pause and resum
         });
       }),
   };
-  const store = createZarrStore(source, { getBatchSignal: () => batch.signal });
+  const store = withReadCancellation(source, { getBatchSignal: () => batch.signal });
   const first = store.get('/value');
   batch.abort(new Error('Batch paused'));
   batch = new AbortController();

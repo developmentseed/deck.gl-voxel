@@ -12,6 +12,14 @@ export type {
 export type { ZarrFetch, ZarrFetchContext, ZarrLoadOptions } from './deck/zarr-request.js';
 export type { VoxelDebugChunk, VoxelDebugState } from './diagnostics.js';
 export { resampleGeographicVolumeToMercator } from './projection/mercator-resampling.js';
+export { openZarrStore } from './storage/open.js';
+export type {
+  IcechunkReference,
+  OpenZarrStoreOptions,
+  ZarrStorageOptions,
+  ZarrStore,
+  ZarrStoreInput,
+} from './storage/types.js';
 export {
   type ChunkedVolumeReaderOptions,
   createChunkedVolumeReader,
@@ -28,5 +36,4 @@ export type {
   ZarrVolumeReaderOptions,
 } from './volume/types.js';
 export { discoverMultiscaleFields } from './zarr/catalog.js';
-export type { ZarrStoreInput } from './zarr/store.js';
 export { ZarrVoxelLayer, type ZarrVoxelLayerProps } from './zarr-voxel-layer.js';
