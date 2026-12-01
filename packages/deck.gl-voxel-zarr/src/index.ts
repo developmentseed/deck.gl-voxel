@@ -35,10 +35,18 @@ export type {
   ZarrVolumeReader,
   ZarrVolumeReaderOptions,
 } from './volume/types.js';
+export { type Axis, type CoordinateMetadata, readVerticalValues } from './zarr/coordinates.js';
+export {
+  type DimensionMetadata,
+  type FieldMetadata,
+  type FieldMetadataOptions,
+  readFieldMetadata,
+} from './zarr/field-metadata.js';
 export {
   discoverMultiscaleFields,
   discoverZarrFields,
   openZarrField,
   type ZarrNode,
 } from './zarr/fields.js';
+export type { ValueMetadata } from './zarr/value-metadata.js';
 export { ZarrVoxelLayer, type ZarrVoxelLayerProps } from './zarr-voxel-layer.js';

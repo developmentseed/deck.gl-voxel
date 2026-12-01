@@ -1,25 +1,11 @@
 import type { Vector3, VoxelGeometry } from 'deck.gl-voxel';
-import {
-  type Attributes,
-  type DataType,
-  type Group,
-  get,
-  open,
-  type Readable,
-  root,
-  withRangeCoalescing,
-  type Array as ZarrArray,
-} from 'zarrita';
+import { withRangeCoalescing } from 'zarrita';
 import { createMercatorResampling } from '../projection/mercator-resampling.js';
 import { openZarrStore } from '../storage/open.js';
 import type { ZarrStoreInput } from '../storage/types.js';
+import { readRegularVerticalAxis } from '../zarr/coordinates.js';
+import { readFieldMetadata } from '../zarr/field-metadata.js';
 import { openZarrField } from '../zarr/fields.js';
-import {
-  hasGeoZarrMetadata,
-  type MultiscaleLevel,
-  parseGeoZarrMetadata,
-  readGeoZarrAttributes,
-} from '../zarr/geozarr-metadata.js';
 import { DEFAULT_MAX_CELLS } from './limits.js';
 import { readZarrVolumeFrame, VolumeViewReader } from './reader.js';
 import type { Axis, ZarrVolumeLayout, ZarrVolumeReader, ZarrVolumeReaderOptions } from './types.js';
@@ -58,53 +44,59 @@ export async function openZarrVolumeReader(
     ...openOptions,
     ...(field !== undefined && { field }),
   });
-  const location = root(node.store);
-  const attributes = await readGeoZarrAttributes(location, node, openOptions);
-  const isGeoZarr = hasGeoZarrMetadata(attributes);
-
-  if (isGeoZarr && layout) {
-    throw new Error('GeoZarr supplies the grid layout. Remove the plain Zarr layout option.');
-  }
-
-  if (!isGeoZarr && (!layout || node.kind !== 'array')) {
+  const fieldMetadata = await readFieldMetadata(node, {
+    ...openOptions,
+    ...(layout && { axes: layout.axes }),
+    ...(options.levelPath !== undefined && { levelPath: options.levelPath }),
+    ...(options.verticalDimension && { verticalDimension: options.verticalDimension }),
+    ...(options.verticalCoordinates && {
+      verticalCoordinates: `/${options.verticalCoordinates.replace(/^\/+/, '')}`,
+    }),
+    ...(options.verticalPositive && { verticalPositive: options.verticalPositive }),
+  });
+  const { array, geoZarr, level } = fieldMetadata;
+  if (!geoZarr && !layout) {
     throw new Error(
       'Plain Zarr requires an array path and a layout with axes, origin, and spacing.',
     );
   }
-
-  if (!isGeoZarr && options.levelPath !== undefined) {
+  if (!geoZarr && options.levelPath !== undefined) {
     throw new Error(
       'Select a plain Zarr array directly with field. The levelPath option is for GeoZarr.',
     );
   }
-
-  const geoZarrField = isGeoZarr ? await readGeoZarrField(node, attributes, options) : undefined;
-  const array = geoZarrField?.array ?? node;
-  const axes = geoZarrField?.axes ?? layout?.axes;
-
-  if (array.kind !== 'array' || !array.is('float32') || !axes) {
+  if (geoZarr && (!options.verticalDimension || !options.verticalCoordinates)) {
+    throw new Error('GeoZarr volumes require verticalDimension and verticalCoordinates.');
+  }
+  if (!array.is('float32')) {
     throw new Error('Expected a float32 Zarr array.');
   }
-
+  const axes = fieldMetadata.dimensions.map((dimension) => dimension.role);
   const { dimensions, frameCount } = getFrameShape(
     array.shape,
     axes,
     maxCells,
     options.fixedDimensionIndices ?? {},
   );
-  const [width, height, depth] = dimensions;
-
-  if (
-    geoZarrField &&
-    (width !== geoZarrField.resolutionLevel.arrayWidth ||
-      height !== geoZarrField.resolutionLevel.arrayHeight)
-  ) {
-    throw new Error('GeoZarr spatial shape does not match the selected array.');
+  const depth = dimensions[2];
+  let resampling: ReturnType<typeof createMercatorResampling> | undefined;
+  if (geoZarr && level) {
+    if (
+      (fieldMetadata.attributes['spatial:transform_type'] ?? 'affine') !== 'affine' ||
+      geoZarr.crs.code !== 'EPSG:4326' ||
+      geoZarr.registration !== 'pixel'
+    ) {
+      throw new Error('Expected affine pixel-registered EPSG:4326 GeoZarr metadata.');
+    }
+    const coordinate = fieldMetadata.coordinates.find((entry) => entry.role === 'z');
+    if (!coordinate) {
+      throw new Error('GeoZarr volumes require a physical vertical coordinate.');
+    }
+    const vertical = await readRegularVerticalAxis(coordinate, depth, signal);
+    resampling = createMercatorResampling(level, vertical, array.attrs?.valid_support_bbox);
+  } else if (layout) {
+    resampling = createLayoutResampling(layout, dimensions);
   }
-
-  const resampling = geoZarrField
-    ? await geoZarrField.createResampling(depth)
-    : layout && createLayoutResampling(layout, dimensions);
   const scalarArray = array;
   const fillValue = scalarArray.attrs?._FillValue;
   const noDataValue = typeof fillValue === 'number' ? Math.fround(fillValue) : undefined;
@@ -130,7 +122,7 @@ export async function openZarrVolumeReader(
     readView: (frameIndex, options) => viewReader.readView(frameIndex, options),
     dispose: () => viewReader.dispose(),
     frameCount,
-    levelPath: geoZarrField?.resolutionLevel.path ?? '.',
+    levelPath: level?.path ?? '.',
     readFrame: (frameIndex, frameSignal) =>
       readZarrVolumeFrame(
         {
@@ -252,143 +244,4 @@ function createLayoutResampling(
     },
     { count: depth, origin: origin[2], spacing: spacing[2] },
   );
-}
-
-/**
- * Opens the chosen GeoZarr array and maps named dimensions to X, Y, Z and time.
- * Additional dimensions require fixed indices in {@link ZarrVolumeReaderOptions.fixedDimensionIndices}.
- * @param node - Selected field group or directly selected array.
- * @param attributes - Map metadata collected for the field.
- * @param options - Resolution level, vertical coordinates, fixed dimension selections and cancellation.
- * @returns The array, its axes and a function to prepare the map grid once the depth is known.
- * @throws {Error} If the required metadata or axis layout is unsupported.
- */
-async function readGeoZarrField(
-  node: ZarrArray<DataType> | Group<Readable>,
-  attributes: Attributes,
-  options: ZarrVolumeReaderOptions,
-): Promise<{
-  array: ZarrArray<DataType>;
-  axes: readonly Axis[];
-  resolutionLevel: MultiscaleLevel;
-  createResampling(depth: number): Promise<ReturnType<typeof createMercatorResampling>>;
-}> {
-  const { signal, verticalDimension, verticalCoordinates, verticalPositive = 'up' } = options;
-
-  if (!verticalDimension || !verticalCoordinates) {
-    throw new Error('GeoZarr volumes require verticalDimension and verticalCoordinates.');
-  }
-
-  if ((attributes['spatial:transform_type'] ?? 'affine') !== 'affine') {
-    throw new Error('GeoZarr volumes require an affine spatial transform.');
-  }
-
-  const metadata = parseGeoZarrMetadata(attributes);
-  const resolutionLevel =
-    options.levelPath === undefined
-      ? metadata.levels.at(-1)
-      : metadata.levels.find(({ path }) => path === options.levelPath);
-
-  if (!resolutionLevel || metadata.crs.code !== 'EPSG:4326' || metadata.registration !== 'pixel') {
-    throw new Error('Expected an existing level with pixel-registered EPSG:4326 GeoZarr metadata.');
-  }
-
-  if (node.kind === 'array' && resolutionLevel.path !== '.') {
-    throw new Error('Open the GeoZarr multiscale group to select an overview.');
-  }
-
-  const openOptions = signal ? { signal } : {};
-  const array =
-    node.kind === 'array'
-      ? node
-      : await open(node.resolve(resolutionLevel.path), { kind: 'array', ...openOptions });
-  const xDimension = metadata.axes[metadata.xAxisIndex];
-  const yDimension = metadata.axes[metadata.yAxisIndex];
-  const names = array.dimensionNames;
-  const axes: Axis[] = (names ?? []).map((name, dimension) => {
-    if (name === xDimension) {
-      return 'x';
-    }
-    if (name === yDimension) {
-      return 'y';
-    }
-    if (name === verticalDimension) {
-      return 'z';
-    }
-    if (name === 'time') {
-      return 'time';
-    }
-    if (options.fixedDimensionIndices?.[dimension] !== undefined) {
-      return null;
-    }
-    throw new Error('Extra GeoZarr dimensions require a fixed selection index.');
-  });
-
-  if (
-    !xDimension ||
-    !yDimension ||
-    !names ||
-    names.length !== array.shape.length ||
-    new Set(names).size !== names.length ||
-    !axes.includes('x') ||
-    !axes.includes('y') ||
-    !axes.includes('z')
-  ) {
-    throw new Error('Expected named GeoZarr X, Y and vertical dimensions.');
-  }
-
-  return {
-    array,
-    resolutionLevel,
-    axes,
-    /**
-     * Reads heights or depths for the cell centers once the frame fits the size limit.
-     * The renderer needs a starting edge and a cell size. For centers at 5 m and 15 m,
-     * the size is 10 m and the first edge is at 0 m.
-     * @param depth - Cell count on the vertical axis.
-     * @returns The grid in the same Web Mercator coordinates as other deck.gl map layers.
-     * @throws {Error} If reading coordinates fails or they aren't evenly spaced.
-     */
-    async createResampling(depth: number): Promise<ReturnType<typeof createMercatorResampling>> {
-      const coordinates = await open(node.resolve(`/${verticalCoordinates}`), {
-        kind: 'array',
-        ...openOptions,
-      });
-
-      if (
-        depth < 2 ||
-        !(coordinates.is('float32') || coordinates.is('float64')) ||
-        coordinates.attrs?.units !== 'm' ||
-        coordinates.shape.length !== 1 ||
-        coordinates.shape[0] !== depth
-      ) {
-        throw new Error('Expected at least two floating-point vertical cell centers in meters.');
-      }
-
-      const { data: heights } = await get(coordinates, null, openOptions);
-      const first = heights[0];
-      const second = heights[1];
-
-      if (first === undefined || second === undefined) {
-        throw new Error('GeoZarr volumes require at least two vertical cell centers.');
-      }
-
-      const step = second - first;
-
-      if (
-        !Number.isFinite(step) ||
-        step === 0 ||
-        !heights.every(
-          (value, index) => Math.abs(value - first - index * step) <= Math.abs(step) * 1e-5,
-        )
-      ) {
-        throw new Error('Vertical coordinates must be finite and equally spaced.');
-      }
-
-      const sign = verticalPositive === 'down' ? -1 : 1;
-      const vertical = { count: depth, origin: (first - step / 2) * sign, spacing: step * sign };
-
-      return createMercatorResampling(resolutionLevel, vertical, array.attrs?.valid_support_bbox);
-    },
-  };
 }

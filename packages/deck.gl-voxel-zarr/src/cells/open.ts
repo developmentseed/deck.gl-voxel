@@ -1,21 +1,21 @@
-import { type Group, get, open, root } from 'zarrita';
+import { type Group, open, root } from 'zarrita';
 import { openZarrStore } from '../storage/open.js';
 import { withReadCancellation } from '../storage/store.js';
 import type { ZarrStore, ZarrStoreInput } from '../storage/types.js';
+import { readRegularVerticalAxis } from '../zarr/coordinates.js';
+import { readFieldMetadata } from '../zarr/field-metadata.js';
 import { discoverStoreFields } from '../zarr/fields.js';
-import { parseGeoZarrMetadata } from '../zarr/geozarr-metadata.js';
 import { type MetadataReadResult, readStoreMetadata } from '../zarr/metadata.js';
 import { CellReader } from './reader.js';
 import type { CellField, CellFieldOptions, ZarrCellReaderOptions } from './types.js';
 
-/**
- * Converts EPSG:3857 map meters to deck.gl's internal XY coordinates.
- * deck.gl calls these common coordinates and its projected world is 512 units wide.
- * Web Mercator's projected world width is 2 * PI * 6378137 meters.
- * The value 6378137 is the WGS84 equatorial radius in meters.
- * Multiplying by this ratio converts projected meters to deck.gl units.
- */
-const MERCATOR_TO_COMMON = 512 / (2 * Math.PI * 6378137);
+/** Sphere radius used by EPSG:3857 in meters. */
+const WEB_MERCATOR_RADIUS_METERS = 6378137;
+/** Width of deck.gl's Mercator world in common units rather than screen pixels. */
+const DECK_WORLD_SIZE = 512;
+const WEB_MERCATOR_WORLD_WIDTH_METERS = 2 * Math.PI * WEB_MERCATOR_RADIUS_METERS;
+const WEB_MERCATOR_HALF_WORLD_WIDTH_METERS = WEB_MERCATOR_WORLD_WIDTH_METERS / 2;
+const MERCATOR_TO_COMMON = DECK_WORLD_SIZE / WEB_MERCATOR_WORLD_WIDTH_METERS;
 
 /**
  * Limits how many fields can load metadata and height coordinates at the same time.
@@ -29,7 +29,7 @@ const FIELD_OPEN_CONCURRENCY = 27;
  * The data can come from HTTP Zarr storage or an Icechunk repository.
  * Each field must have GeoZarr map metadata.
  * Fields must use a north-up EPSG:3857 grid with pixel registration.
- * Z coordinates must be evenly spaced heights in meters that increase upward.
+ * Z coordinates must be evenly spaced positive-up heights with declared length units.
  *
  * Opening reads each field's metadata and Z coordinates.
  * Scalar chunks load when updateView selects tiles for the camera.
@@ -93,9 +93,15 @@ export async function openZarrCellReader(
     const location = root(store).resolve(config.path);
     const node =
       groupsByPath.get(location.path) ?? (await open.v3(location, { kind: 'group', signal }));
-    const metadata = parseGeoZarrMetadata(node.attrs);
-    const nativeLevel = metadata.levels[0];
+    const fieldMetadata = await readFieldMetadata(node, {
+      defaultLevel: 'finest',
+      verticalCoordinates: `/${config.path}/${config.verticalCoordinates}`,
+      signal,
+    });
+    const metadata = fieldMetadata.geoZarr;
+    const nativeLevel = fieldMetadata.level;
     if (
+      !metadata ||
       !nativeLevel ||
       metadata.crs.code !== 'EPSG:3857' ||
       metadata.registration !== 'pixel' ||
@@ -119,30 +125,18 @@ export async function openZarrCellReader(
         throw new Error('Stored levels must share an aligned dyadic XY grid.');
       }
     }
-    const coordinates = await open.v3(
-      root(store).resolve(`/${config.path}/${config.verticalCoordinates}`),
-      { kind: 'array', signal },
-    );
+    const coordinate = fieldMetadata.coordinates.find((entry) => entry.role === 'z');
     if (
-      !(coordinates.is('float32') || coordinates.is('float64')) ||
-      coordinates.attrs.units !== 'm' ||
-      coordinates.attrs.positive !== 'up'
+      coordinate?.positive !== 'up' ||
+      fieldMetadata.dimensions.map((dimension) => dimension.role).join(',') !== 'z,y,x'
     ) {
       throw new Error('Expected physical positive-up meter coordinates.');
     }
-    const verticalValues = await get(coordinates, null, { signal });
-    const first = verticalValues.data[0],
-      second = verticalValues.data[1];
-    if (
-      first === undefined ||
-      second === undefined ||
-      !Number.isFinite(first) ||
-      !Number.isFinite(second) ||
-      first === second ||
-      !verticalValues.data.every((v, i) => Math.abs(v - first - i * (second - first)) < 1e-5)
-    ) {
-      throw new Error('Vertical cell centers must be uniform.');
-    }
+    const vertical = await readRegularVerticalAxis(
+      coordinate,
+      fieldMetadata.dimensions[0]?.size ?? 0,
+      signal,
+    );
     const ground = await open.v3(root(store).resolve(`${config.path}/${config.groundElevation}`), {
       kind: 'array',
       signal,
@@ -156,18 +150,18 @@ export async function openZarrCellReader(
       attributes: node.attrs,
       metadata,
       options: config,
-      dimensions: [nativeLevel.arrayWidth, nativeLevel.arrayHeight, verticalValues.data.length],
-      // EPSG:3857 is centered at zero. Shift by half the projected world width
-      // before converting to deck.gl's 0 to 512 XY range.
+      dimensions: [nativeLevel.arrayWidth, nativeLevel.arrayHeight, vertical.count],
+      // Add half the projected world width so [0, 0] maps to deck.gl's world center.
+      // Scale positions and cell sizes from projected meters to common units for display.
       origin: [
-        (nativeLevel.affine[2] + Math.PI * 6378137) * MERCATOR_TO_COMMON,
-        (nativeLevel.affine[5] + Math.PI * 6378137) * MERCATOR_TO_COMMON,
-        first - (second - first) / 2,
+        (nativeLevel.affine[2] + WEB_MERCATOR_HALF_WORLD_WIDTH_METERS) * MERCATOR_TO_COMMON,
+        (nativeLevel.affine[5] + WEB_MERCATOR_HALF_WORLD_WIDTH_METERS) * MERCATOR_TO_COMMON,
+        vertical.origin,
       ],
       spacing: [
         nativeLevel.affine[0] * MERCATOR_TO_COMMON,
         nativeLevel.affine[4] * MERCATOR_TO_COMMON,
-        second - first,
+        vertical.spacing,
       ],
       groundRange: [Number(range[0]), Number(range[1])],
     };

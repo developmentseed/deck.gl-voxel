@@ -3,9 +3,9 @@ import type { Array as ZarrArray } from 'zarrita';
 import type { VoxelDebugState } from '../diagnostics.js';
 import type { MercatorResamplingPlan } from '../projection/mercator-resampling.js';
 import type { ZarrStorageOptions } from '../storage/types.js';
+import type { Axis } from '../zarr/coordinates.js';
 
-/** Labels for the stored array's dimensions. */
-export type Axis = 'x' | 'y' | 'z' | 'time' | null;
+export type { Axis } from '../zarr/coordinates.js';
 
 /** Describes how to place a plain Zarr array in 3D. */
 export interface ZarrVolumeLayout {
@@ -60,12 +60,12 @@ export interface ZarrVolumeReaderOptions {
   /** Name of the GeoZarr vertical dimension. Required for GeoZarr. */
   readonly verticalDimension?: string;
 
-  /** Path inside the store to an array of evenly spaced cell heights or depths, in meters. */
+  /** Path inside the store to regularly spaced vertical cell centers with declared length units. */
   readonly verticalCoordinates?: string;
 
   /**
-   * Set to 'up' for heights that grow upward or 'down' for depths that grow downward.
-   * @default 'up'
+   * Overrides the coordinate's positive attribute.
+   * Without that attribute depth defaults to down and other length coordinates default to up.
    */
   readonly verticalPositive?: 'up' | 'down';
 
