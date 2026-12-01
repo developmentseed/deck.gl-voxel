@@ -11,17 +11,15 @@ import {
 } from 'deck.gl-voxel';
 import {
   type AsyncReadable,
-  type Chunk,
   type DataType,
-  defineArrayExtension,
   get,
   open,
   root,
   slice,
   type Array as ZarrArray,
 } from 'zarrita';
-import { ChunkCache } from '../cache/chunk-cache.js';
 import type { VoxelDebugChunk, VoxelDebugState } from '../diagnostics.js';
+import { SourceChunkCache } from '../zarr/chunks.js';
 import { readCellTileGrid } from './read-tile.js';
 import { getCellTileBounds, selectCellTiles } from './selection.js';
 import type {
@@ -67,11 +65,7 @@ export class CellReader {
   private readonly lifetime = new AbortController();
   private readonly arrayOpenPromises = new Map<string, Promise<ZarrArray<DataType>>>();
   private readonly openedArrays = new Map<string, ZarrArray<DataType>>();
-  private readonly chunkQueries = new Map<
-    string,
-    { array: ZarrArray<DataType>; coords: number[] }
-  >();
-  private readonly chunks: ChunkCache<string, Chunk<DataType>>;
+  private readonly chunks: SourceChunkCache;
   private readonly meshCache = new Map<string, CellTile>();
   private readonly meshBufferRefs = new Map<ArrayBufferLike, number>();
   private readonly unclippedDebugBounds = new WeakMap<CellMesh, DebugMeshBoundsCache>();
@@ -96,7 +90,6 @@ export class CellReader {
   private frameRequest: number | undefined;
   private pumpQueued = false;
   private paused = false;
-  private readonly cacheArray;
 
   /**
    * Constructs an opened reader after cell-field metadata has been validated.
@@ -112,27 +105,10 @@ export class CellReader {
     private readonly storeLifetime: AbortController,
     private readonly readBatch: { controller: AbortController },
   ) {
-    this.chunks = new ChunkCache({
+    this.chunks = new SourceChunkCache({
       maxBytes: options.maxCacheBytes ?? 192 * 1048576,
       maxRequests: options.maxRequests ?? 6,
-      load: async (key, signal) => {
-        const query = this.chunkQueries.get(key);
-        if (!query) {
-          throw new Error('Unknown GeoZarr chunk key.');
-        }
-        return query.array.getChunk(query.coords, { signal });
-      },
-      byteLength: (chunk) => (ArrayBuffer.isView(chunk.data) ? chunk.data.byteLength : 0),
     });
-    this.cacheArray = defineArrayExtension((array) => ({
-      getChunk: (coords: number[], request?: { signal?: AbortSignal }) => {
-        const signal = request?.signal ?? this.lifetime.signal;
-        signal.throwIfAborted();
-        const key = `${array.path}:${coords.join(',')}`;
-        this.chunkQueries.set(key, { array, coords });
-        return this.chunks.read(key, signal);
-      },
-    }));
     this.selectedFields = new Set(fields.map((field) => field.path));
     options.signal?.addEventListener('abort', () => this.dispose(), {
       once: true,
@@ -196,7 +172,7 @@ export class CellReader {
 
   /**
    * Cancels reads and retries while retaining decoded chunks, meshes and known array metadata.
-   * Resuming reopens array readers and loads the latest view.
+   * Resuming reuses opened arrays and loads the latest view.
    */
   setPaused(paused: boolean): void {
     if (this.lifetime.signal.aborted || paused === this.paused) {
@@ -209,6 +185,7 @@ export class CellReader {
       }
       this.pending.clear();
       this.readBatch.controller.abort();
+      // Only unfinished metadata reads carry the cancelled batch signal.
       this.arrayOpenPromises.clear();
       if (this.retryTimer) {
         clearTimeout(this.retryTimer);
@@ -399,12 +376,24 @@ export class CellReader {
   }
 
   private async getArray(path: string): Promise<ZarrArray<DataType>> {
+    const opened = this.openedArrays.get(path);
+    if (opened) {
+      return opened;
+    }
     let pending = this.arrayOpenPromises.get(path);
     if (!pending) {
-      pending = open.v3(root(this.store).resolve(`/${path}`), { kind: 'array' }).then((array) => {
-        this.openedArrays.set(path, array);
-        return this.cacheArray(array);
-      });
+      pending = open
+        .v3(root(this.store).resolve(`/${path}`), { kind: 'array' })
+        .then((array) => {
+          this.lifetime.signal.throwIfAborted();
+          this.openedArrays.set(path, array);
+          return array;
+        })
+        .finally(() => {
+          if (this.arrayOpenPromises.get(path) === pending) {
+            this.arrayOpenPromises.delete(path);
+          }
+        });
       this.arrayOpenPromises.set(path, pending);
     }
     return pending;
@@ -414,6 +403,7 @@ export class CellReader {
     path: string,
     indexRanges: readonly (readonly [number, number])[],
     signal: AbortSignal,
+    priority: number,
   ) {
     const array = await this.getArray(path);
     signal.throwIfAborted();
@@ -424,7 +414,7 @@ export class CellReader {
       throw new Error(`Unsupported cell array ${path}`);
     }
     return get(
-      array,
+      this.chunks.wrapArray(array, { priority }),
       indexRanges.map(([a, b]) => slice(a, b)),
       { signal },
     );
@@ -446,7 +436,7 @@ export class CellReader {
     const grid = await readCellTileGrid(
       selection,
       levelIndex,
-      (path, indexRanges, signal) => this.readRegion(path, indexRanges, signal),
+      (path, indexRanges, signal) => this.readRegion(path, indexRanges, signal, selection.priority),
       this.fields,
       this.selectedFields,
       signal,
@@ -644,7 +634,7 @@ export class CellReader {
         const path = `${selection.field.path}/${selection.field.metadata.levels[levelIndex]?.path}`;
         const array = this.openedArrays.get(path),
           [depth, rows, columns] = array?.chunks ?? [];
-        if (!depth || !rows || !columns) {
+        if (!array || !depth || !rows || !columns) {
           result.push({
             id: `${selection.id} L${levelIndex} metadata`,
             min: normalize(0),
@@ -671,8 +661,9 @@ export class CellReader {
             (Number(chunkBounds[start + 1]) - min[1]) / extent[1],
             (Number(chunkBounds[start + 2]) - min[2]) / extent[2],
           ];
-          const key = `/${path}:${z / depth},${cy},${cx}`;
-          const state = this.chunks.getStatus(key);
+          const state = array.is('number')
+            ? this.chunks.getStatus(array, [z / depth, cy, cx])
+            : 'missing';
           result.push({
             id: `${selection.id} L${levelIndex} c/${z / depth}/${cy}/${cx}${displayed ? ' displayed' : ' pending'}`,
             min: toNormalized(0),
@@ -719,12 +710,11 @@ export class CellReader {
       pendingLoad.controller.abort();
     }
     this.pending.clear();
-    this.chunks.clear();
+    this.chunks.dispose();
     this.meshCache.clear();
     this.meshBufferRefs.clear();
     this.displayed.clear();
     this.meshBytes = 0;
-    this.chunkQueries.clear();
     this.openedArrays.clear();
     this.arrayOpenPromises.clear();
     this.levelIndexHistory.clear();

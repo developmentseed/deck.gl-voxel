@@ -123,7 +123,7 @@ export interface VolumeReader {
   /** Inspects the latest foreground view. Reading diagnostics never triggers I/O. */
   getDebugState?(): VoxelDebugState | undefined;
 
-  /** Releases owned resources. Pass a read signal to cancel direct whole-frame requests. */
+  /** Releases owned resources and cancels pending reads. */
   dispose?(): void;
 
   /** Number of frames. An array with no time axis has one frame. */
@@ -244,6 +244,7 @@ export interface ZarrVolumeReader extends VolumeReader {
 /** Source chunk selected for copying into a dense output grid. */
 export interface VolumeChunkSelection {
   readonly key: string;
+  readonly coordinates: readonly number[];
   readonly start: Vector3;
   readonly end: Vector3;
   readonly priority: number;
@@ -260,15 +261,3 @@ export type VolumeSelectionSource = Pick<
   readonly outputColumnRanges: readonly (readonly [number, number])[];
   readonly outputRowRanges: readonly (readonly [number, number])[];
 };
-
-/** Selected array and geometry for direct whole-frame Zarr reads. */
-export interface ZarrVolumeFrameSource {
-  readonly array: ZarrArray<'float32'>;
-  readonly axes: readonly Axis[];
-  readonly dimensions: Vector3;
-  readonly frameCount: number;
-  readonly fixedDimensionIndices: Readonly<Record<number, number>>;
-  readonly resampling: MercatorResamplingPlan | undefined;
-  readonly layout: ZarrVolumeLayout | undefined;
-  readonly noDataValue: number | undefined;
-}

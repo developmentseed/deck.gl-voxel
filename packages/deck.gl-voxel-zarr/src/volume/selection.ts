@@ -142,7 +142,7 @@ export function selectVolumeChunks(
           priority,
         });
         if (selected) {
-          result.push({ key, start, end, priority });
+          result.push({ key, coordinates: chunkCoordinates, start, end, priority });
         }
       }
     }

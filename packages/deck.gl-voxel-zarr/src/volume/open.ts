@@ -7,7 +7,7 @@ import { readRegularVerticalAxis } from '../zarr/coordinates.js';
 import { readFieldMetadata } from '../zarr/field-metadata.js';
 import { openZarrField } from '../zarr/fields.js';
 import { DEFAULT_MAX_CELLS } from './limits.js';
-import { readZarrVolumeFrame, VolumeViewReader } from './reader.js';
+import { VolumeViewReader } from './reader.js';
 import type { Axis, ZarrVolumeLayout, ZarrVolumeReader, ZarrVolumeReaderOptions } from './types.js';
 
 /**
@@ -123,21 +123,7 @@ export async function openZarrVolumeReader(
     dispose: () => viewReader.dispose(),
     frameCount,
     levelPath: level?.path ?? '.',
-    readFrame: (frameIndex, frameSignal) =>
-      readZarrVolumeFrame(
-        {
-          array: scalarArray,
-          axes,
-          dimensions,
-          frameCount,
-          fixedDimensionIndices: options.fixedDimensionIndices ?? {},
-          resampling,
-          layout,
-          noDataValue,
-        },
-        frameIndex,
-        frameSignal,
-      ),
+    readFrame: (frameIndex, frameSignal) => viewReader.readFrame(frameIndex, frameSignal),
   };
 }
 

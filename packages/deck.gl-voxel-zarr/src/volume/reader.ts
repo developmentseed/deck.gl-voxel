@@ -1,16 +1,11 @@
 import type { Vector3, VoxelData } from 'deck.gl-voxel';
-import { type Chunk, get } from 'zarrita';
-import { ChunkCache } from '../cache/chunk-cache.js';
+import type { Chunk } from 'zarrita';
 import { BACKGROUND_PRIORITY } from '../cache/request-priority.js';
 import type { VoxelDebugChunk, VoxelDebugState } from '../diagnostics.js';
 import { resampleVolumeFrame } from '../projection/mercator-resampling.js';
+import { SourceChunkCache } from '../zarr/chunks.js';
 import { getChunkOutputRanges, selectVolumeChunks } from './selection.js';
-import type {
-  VolumeChunkSelection,
-  VolumeViewOptions,
-  VolumeViewSource,
-  ZarrVolumeFrameSource,
-} from './types.js';
+import type { VolumeChunkSelection, VolumeViewOptions, VolumeViewSource } from './types.js';
 
 const XYZ = [0, 1, 2] as const;
 const PROGRESS_INTERVAL_MS = 50;
@@ -33,7 +28,7 @@ interface DebugView {
  * Cached chunk views are copied so they do not retain larger shared buffers.
  */
 export class VolumeViewReader {
-  private readonly cache: ChunkCache<string, Chunk<'float32'>>;
+  private readonly cache: SourceChunkCache;
   private readonly spatialAxisIndices: Vector3;
   private readonly chunkSize: Vector3;
   private disposed = false;
@@ -65,17 +60,9 @@ export class VolumeViewReader {
       x,
     );
     this.outputRowRanges = getChunkOutputRanges(source.resampling?.rows, source.dimensions[1], y);
-    this.cache = new ChunkCache({
+    this.cache = new SourceChunkCache({
       maxBytes: source.maxCacheBytes,
       maxRequests: source.maxRequests,
-      load: async (key, signal) => {
-        const chunk = await source.array.getChunk(key.split(',').map(Number), { signal });
-        signal.throwIfAborted();
-        return chunk.data.byteLength === chunk.data.buffer.byteLength
-          ? chunk
-          : { ...chunk, data: chunk.data.slice() };
-      },
-      byteLength: (chunk) => chunk.data.byteLength,
     });
   }
 
@@ -97,7 +84,7 @@ export class VolumeViewReader {
       maxCacheBytes: this.source.maxCacheBytes,
       reusedView: debug.reusedView,
       chunks: debug.chunks.map((chunk) => {
-        const status = this.cache.getStatus(chunk.id);
+        const status = this.cache.getStatus(this.source.array, chunk.id.split(',').map(Number));
         return {
           ...chunk,
           status: !chunk.selected
@@ -118,7 +105,20 @@ export class VolumeViewReader {
     this.disposed = true;
     this.lastView = undefined;
     this.debug = undefined;
-    this.cache.clear();
+    this.cache.dispose();
+  }
+
+  /** Reads the full grid through the same native chunk cache used by camera reads. */
+  readFrame(frameIndex: number, signal = new AbortController().signal): Promise<VoxelData> {
+    return this.readView(
+      frameIndex,
+      {
+        // Map the full normalized grid from 0..1 to clip-space -1..1 on every axis.
+        volumeToClip: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1],
+        signal,
+      },
+      'frame',
+    );
   }
 
   /**
@@ -172,7 +172,7 @@ export class VolumeViewReader {
     const chunkSelections = this.selectChunks(frameIndex, volumeToClip, clip);
     if (debug) {
       for (const chunkSelection of chunkSelections) {
-        if (this.cache.has(chunkSelection.key)) {
+        if (this.cache.has(this.source.array, chunkSelection.coordinates)) {
           debug.cached.add(chunkSelection.key);
         }
       }
@@ -212,12 +212,22 @@ export class VolumeViewReader {
     let lastPublish = Number.NEGATIVE_INFINITY;
     const load = async (chunkSelection: VolumeChunkSelection): Promise<void> => {
       const chunk = await this.cache.read(
-        chunkSelection.key,
+        this.source.array,
+        chunkSelection.coordinates,
         readSignal,
         (options.priority ?? 0) + chunkSelection.priority,
       );
       readSignal.throwIfAborted();
-      this.copyChunkToGrid(chunk, chunkSelection, frameIndex, values, loadedMask);
+      if (!(chunk.data instanceof Float32Array)) {
+        throw new Error('Expected float32 volume chunks.');
+      }
+      this.copyChunkToGrid(
+        { ...chunk, data: chunk.data },
+        chunkSelection,
+        frameIndex,
+        values,
+        loadedMask,
+      );
       debug?.loaded.add(chunkSelection.key);
     };
     const publish = (): void => {
@@ -227,10 +237,10 @@ export class VolumeViewReader {
       }
     };
     try {
-      const cached = chunkSelections.filter((chunkSelection) => this.cache.has(chunkSelection.key));
-      const missing = chunkSelections.filter(
-        (chunkSelection) => !this.cache.has(chunkSelection.key),
-      );
+      const isCached = (selection: VolumeChunkSelection): boolean =>
+        this.cache.has(this.source.array, selection.coordinates);
+      const cached = chunkSelections.filter(isCached);
+      const missing = chunkSelections.filter((chunkSelection) => !isCached(chunkSelection));
       await Promise.all(cached.map(load));
       readSignal.throwIfAborted();
       if (cached.length > 0 && missing.length > 0) {
@@ -326,91 +336,4 @@ export class VolumeViewReader {
       }
     }
   }
-}
-
-/** Reads one complete Zarr frame without using the camera reader's decoded-chunk cache. */
-export async function readZarrVolumeFrame(
-  source: ZarrVolumeFrameSource,
-  frameIndex: number,
-  signal?: AbortSignal,
-): Promise<VoxelData> {
-  const {
-    array,
-    axes,
-    dimensions,
-    frameCount,
-    fixedDimensionIndices,
-    resampling,
-    layout,
-    noDataValue,
-  } = source;
-  const [width, height, depth] = dimensions;
-  const spatialAxisRoles = axes.filter((axis) => axis !== 'time' && axis !== null);
-  const xAxis = spatialAxisRoles.indexOf('x');
-  const yAxis = spatialAxisRoles.indexOf('y');
-  const zAxis = spatialAxisRoles.indexOf('z');
-  if (!Number.isSafeInteger(frameIndex) || frameIndex < 0 || frameIndex >= frameCount) {
-    throw new Error('Time index is outside the Zarr field.');
-  }
-
-  signal?.throwIfAborted();
-
-  const selectors = axes.map((axis, dimension) =>
-    axis === 'time' ? frameIndex : axis === null ? (fixedDimensionIndices[dimension] ?? 0) : null,
-  );
-  const frame = await get(array, selectors, signal ? { signal: signal } : {});
-  const strideZ = frame.stride[zAxis];
-  const strideY = frame.stride[yAxis];
-  const strideX = frame.stride[xAxis];
-
-  signal?.throwIfAborted();
-
-  if (strideZ === undefined || strideY === undefined || strideX === undefined) {
-    throw new Error('Decoded Zarr frame does not have three spatial axes.');
-  }
-
-  const normalized: Chunk<'float32'> = {
-    data: frame.data,
-    shape: [depth, height, width],
-    stride: [strideZ, strideY, strideX],
-  };
-
-  if (resampling) {
-    return resampleVolumeFrame(normalized, resampling, noDataValue);
-  }
-
-  return {
-    values: copyToGridOrder(normalized, dimensions),
-    dimensions,
-    ...(layout && { origin: layout.origin, spacing: layout.spacing }),
-    ...(noDataValue !== undefined && { noDataValue }),
-  };
-}
-
-/**
- * Arranges the flat array so adjacent entries move along X. Reuses an array already in that order.
- * @param frame - Decoded frame. A stride is how far to advance in the array to move one cell
- * along an axis. If X changes fastest and there are 64 X cells, the Y stride is 64.
- * @param dimensions - Cell counts in X, Y, Z order.
- * @returns The decoded values in grid order.
- */
-function copyToGridOrder(frame: Chunk<'float32'>, [width, height, depth]: Vector3): Float32Array {
-  const [strideZ = 0, strideY = 0, strideX = 0] = frame.stride;
-
-  if (strideX === 1 && strideY === width && strideZ === width * height) {
-    return frame.data;
-  }
-
-  const values = new Float32Array(width * height * depth);
-
-  for (let z = 0; z < depth; z++) {
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        values[x + width * (y + height * z)] =
-          frame.data[x * strideX + y * strideY + z * strideZ] ?? Number.NaN;
-      }
-    }
-  }
-
-  return values;
 }

@@ -35,6 +35,7 @@ export type {
   ZarrVolumeReader,
   ZarrVolumeReaderOptions,
 } from './volume/types.js';
+export { type ChunkSource, SourceChunkCache, type SourceChunkCacheOptions } from './zarr/chunks.js';
 export { type Axis, type CoordinateMetadata, readVerticalValues } from './zarr/coordinates.js';
 export {
   type DimensionMetadata,

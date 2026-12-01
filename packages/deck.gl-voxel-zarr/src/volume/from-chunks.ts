@@ -89,15 +89,7 @@ export function createChunkedVolumeReader(options: ChunkedVolumeReaderOptions): 
     frameCount: options.frameCount,
     getDebugState: () => viewReader.getDebugState(),
     readView: (frameIndex, query) => viewReader.readView(frameIndex, query),
-    readFrame: (frameIndex, signal = new AbortController().signal) =>
-      viewReader.readView(
-        frameIndex,
-        {
-          volumeToClip: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1],
-          signal,
-        },
-        'frame',
-      ),
+    readFrame: (frameIndex, signal) => viewReader.readFrame(frameIndex, signal),
     dispose() {
       if (!disposed) {
         disposed = true;

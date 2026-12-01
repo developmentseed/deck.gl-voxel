@@ -9,22 +9,26 @@ interface PendingRead<T> {
 }
 
 /**
- * Configures cached value sizes and the number of loads allowed to run at once
- * maxBytes counts retained values using byteLength, excluding pending loads
- * The loader receives a shared signal that aborts when no callers still need the read
- * It must pass that signal to its fetches and stop work when aborted
+ * Limits retained value bytes and concurrent loads.
+ * Pending loads are outside maxBytes. The byteLength callback measures each retained entry.
+ * The loader must pass its shared signal to I/O and stop work when it is aborted.
+ * That signal aborts after the last caller leaves or the cache is cleared.
  */
 export interface ChunkCacheOptions<K, T> {
   readonly maxBytes: number;
+  /**
+   * Maximum loads running at once.
+   * @default 6
+   */
   readonly maxRequests?: number;
   readonly load: (key: K, signal: AbortSignal) => Promise<T>;
   readonly byteLength: (value: T) => number;
 }
 
 /**
- * Callers requesting the same key share one load and receive the same value
- * Cancelling one caller leaves the load running while another caller still needs it
- * Once loaded, values are kept within the byte budget by removing the least recently used first
+ * Callers requesting the same key share one load and receive the same value.
+ * Cancelling one caller leaves the load running while another caller still needs it.
+ * Loaded values stay within the byte budget by removing the least recently used first.
  */
 export class ChunkCache<K, T> {
   private readonly values = new Map<K, T>();
@@ -49,7 +53,7 @@ export class ChunkCache<K, T> {
     }
   }
 
-  /** Number of cached values, excluding pending reads */
+  /** Number of retained entries. Pending reads are excluded. */
   get size(): number {
     return this.values.size;
   }
@@ -59,7 +63,7 @@ export class ChunkCache<K, T> {
     return this.values.has(key);
   }
 
-  /** Retained decoded bytes, excluding pending loads. */
+  /** Retained entry bytes. Pending loads are excluded. */
   get byteLength(): number {
     return this.bytes;
   }
@@ -74,11 +78,14 @@ export class ChunkCache<K, T> {
   }
 
   /**
-   * Lower priority numbers run first
-   * A caller can move a shared queued read ahead by requesting a lower number
+   * Lower priority numbers run first. Each priority must be finite.
+   * A caller can move a shared queued read ahead by requesting a lower number.
    */
   async read(key: K, signal: AbortSignal, priority = 0): Promise<T> {
     signal.throwIfAborted();
+    if (!Number.isFinite(priority)) {
+      throw new Error('Cache read priority must be finite.');
+    }
     const cached = this.values.get(key);
     if (cached !== undefined) {
       this.values.delete(key);
@@ -139,7 +146,7 @@ export class ChunkCache<K, T> {
     return this.subscribe(key, entry, signal);
   }
 
-  /** Cancels pending reads and clears cached values */
+  /** Rejects pending callers and cancels their loads. New reads can use the cache again. */
   clear(): void {
     for (const entry of this.pending.values()) {
       entry.controller.abort();
@@ -191,6 +198,7 @@ export class ChunkCache<K, T> {
   }
 
   private subscribe(key: K, entry: PendingRead<T>, signal: AbortSignal): Promise<T> {
+    const subscriberSignal = AbortSignal.any([signal, entry.controller.signal]);
     entry.subscribers++;
     return new Promise((resolve, reject) => {
       let finished = false;
@@ -199,23 +207,23 @@ export class ChunkCache<K, T> {
           return;
         }
         finished = true;
-        signal.removeEventListener('abort', abort);
+        subscriberSignal.removeEventListener('abort', abort);
         entry.subscribers--;
         if (!entry.settled && entry.subscribers === 0) {
-          entry.controller.abort(signal.reason);
+          entry.controller.abort(subscriberSignal.reason);
           if (this.pending.get(key) === entry) {
             this.pending.delete(key);
           }
         }
         complete();
       };
-      const abort = (): void => finish(() => reject(signal.reason));
-      signal.addEventListener('abort', abort, { once: true });
+      const abort = (): void => finish(() => reject(subscriberSignal.reason));
+      subscriberSignal.addEventListener('abort', abort, { once: true });
       entry.promise.then(
         (value) => finish(() => resolve(value)),
         (error: unknown) => finish(() => reject(error)),
       );
-      if (signal.aborted) {
+      if (subscriberSignal.aborted) {
         abort();
       }
     });
