@@ -571,6 +571,42 @@ try {
     1,
     'frame updates reuse opened metadata through deck.gl state transfer',
   );
+  await page.evaluate(() => {
+    const app = window.voxelFixture;
+    app.savedUrlProps = { ...app.deck.props.layers[0].props };
+    app.deck.setProps({
+      layers: [
+        new app.ZarrVoxelLayer({
+          ...app.savedUrlProps,
+          renderMode: 'cells',
+          palette: new Uint8Array([0, 220, 40, 255]),
+        }),
+      ],
+    });
+  });
+  await page.waitForFunction(() => window.voxelFixture.deck.props.layers[0].isLoaded);
+  await page.evaluate(() => window.voxelFixture.deck.device.handle.queue.onSubmittedWorkDone());
+  const sharedCells = pixel(PNG.sync.read(await page.screenshot()));
+  assert.ok(
+    sharedCells[1] > 170 && sharedCells[0] < 10,
+    `URL-backed shared cells render: ${sharedCells}`,
+  );
+  assert.equal(
+    await page.evaluate(() => window.voxelFixture.sourceLoads),
+    1,
+    'switching to cells retains the opened field',
+  );
+  await page.evaluate(() => {
+    const app = window.voxelFixture;
+    app.deck.setProps({ layers: [new app.ZarrVoxelLayer(app.savedUrlProps)] });
+  });
+  await page.waitForFunction(() => window.voxelFixture.deck.props.layers[0].isLoaded);
+  await page.evaluate(() => window.voxelFixture.deck.device.handle.queue.onSubmittedWorkDone());
+  assert.equal(
+    await page.evaluate(() => window.voxelFixture.sourceLoads),
+    1,
+    'switching back retains shared metadata and cache',
+  );
   await page.unroute('**/zarr-layer-fixture/**');
 
   const perspective = pixel(await render({ orthographic: false }));

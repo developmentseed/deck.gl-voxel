@@ -109,11 +109,10 @@ for (const version of [2, 3]) {
     const frame = await reader.readFrame(1);
 
     assert.deepEqual(frame, {
-      values: new Float32Array([0, 2, 3, 21, 22, -9999]),
+      values: new Float32Array([0, 2, 3, 21, 22, NaN]),
       dimensions: [3, 2, 1],
       origin: [10, 20, 30],
       spacing: [1, 2, -3],
-      noDataValue: -9999,
     });
     assert.deepEqual(
       requests.filter((path) => /(?:\/c\/|\/\d\.)/.test(path)),
@@ -203,15 +202,15 @@ test('selects a forecast run and ensemble member without downloading other chunk
   );
   await assert.rejects(
     openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1 } }),
-    /requires a selection/,
+    /Select a valid index/,
   );
   await assert.rejects(
     openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 2, 1: 0 } }),
-    /in-range integer/,
+    /Select a valid index/,
   );
   await assert.rejects(
     openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1, 1: 0, 2: 0 } }),
-    /null axis/,
+    /time axis/,
   );
 });
 
