@@ -33,16 +33,12 @@ const ChunkInspector = lazy(() =>
 const HOUR_MS = 3_600_000;
 
 function isDatasetId(value: string | null): value is DatasetId {
-  return value === 'helene' || value === 'milton' || (import.meta.env.DEV && value === 'chunks');
+  return value === 'helene';
 }
 
 const params = new URLSearchParams(location.search);
 const requested = params.get('dataset');
-const initialId: DatasetId = isDatasetId(requested)
-  ? requested
-  : import.meta.env.DEV && params.get('debug') === '1'
-    ? 'chunks'
-    : 'helene';
+const initialId: DatasetId = isDatasetId(requested) ? requested : 'helene';
 const initial = datasets[initialId];
 const hourFormat = new Intl.DateTimeFormat('en', {
   timeZone: 'UTC',
@@ -54,7 +50,10 @@ const hourFormat = new Intl.DateTimeFormat('en', {
   hourCycle: 'h23',
 });
 
-/** React controls own example state; the viewer owns the map, reader and GPU lifetimes. */
+/**
+ * React holds control values. The viewer manages the map
+ * and releases its readers and GPU resources.
+ */
 function App() {
   const map = useRef<HTMLDivElement>(null),
     canvas = useRef<HTMLCanvasElement>(null);
@@ -85,6 +84,7 @@ function App() {
       onLoad: () => setReady(true),
       onLoading: (busy: boolean) => {
         setLoading(busy);
+
         if (busy) {
           setError(undefined);
         }
@@ -97,28 +97,38 @@ function App() {
     }),
     [],
   );
+
   useEffect(() => {
     const mapElement = map.current,
       volumeCanvas = canvas.current;
+
     if (!mapElement || !volumeCanvas) {
       return;
     }
+
     if (!('gpu' in navigator)) {
       setError(new Error('Open this example in a browser with WebGPU enabled'));
       setLoading(false);
+
       return;
     }
+
     let instance: ExampleViewer;
+
     try {
       instance = new ExampleViewer(mapElement, volumeCanvas, callbacks);
     } catch (failure) {
       setError(failure instanceof Error ? failure : new Error(String(failure)));
       setLoading(false);
+
       return;
     }
+
     setView(instance);
+
     return () => instance.dispose();
   }, [callbacks]);
+
   const settings = useMemo(
     () => ({
       dataset,
@@ -132,11 +142,13 @@ function App() {
     }),
     [dataset, frameIndex, renderMode, isovalue, density, exaggeration, revision, slowRequests],
   );
+
   useEffect(() => {
     view?.update(settings);
   }, [view, settings]);
   function selectDataset(id: DatasetId): void {
     const next = datasets[id];
+
     setReady(false);
     setLoading(true);
     setError(undefined);
@@ -151,6 +163,7 @@ function App() {
   }
   function seek(index: number): void {
     setDraftFrame(undefined);
+
     if (index !== frameIndex) {
       setLoading(true);
       setFrameIndex(index);
@@ -169,6 +182,7 @@ function App() {
   const shownFrame = draftFrame ?? frameIndex;
   const time = hourFormat.format(dataset.firstTime + shownFrame * dataset.stepHours * HOUR_MS);
   const sourceKey = `${datasetId}-${revision}`;
+
   return (
     <main>
       <section ref={map} id="map" aria-label="Weather map" />
@@ -194,16 +208,13 @@ function App() {
               value={datasetId}
               onChange={(event) => {
                 const id = event.target.value;
+
                 if (isDatasetId(id)) {
                   selectDataset(id);
                 }
               }}
             >
               <NativeSelectOption value="helene">Helene cloud cover</NativeSelectOption>
-              <NativeSelectOption value="milton">US wind (Milton forecast)</NativeSelectOption>
-              {import.meta.env.DEV ? (
-                <NativeSelectOption value="chunks">Chunk demo</NativeSelectOption>
-              ) : null}
             </NativeSelect>
           </div>
           <Separator />
@@ -238,6 +249,7 @@ function App() {
                 step={dataset.isovalueStep}
                 onValueChange={(values) => {
                   const value = values[0];
+
                   if (value !== undefined) {
                     setIsovalue(value);
                   }
@@ -273,6 +285,7 @@ function App() {
               }}
               onValueChange={(values) => {
                 const value = values[0];
+
                 if (value !== undefined) {
                   if (draggingTime.current) {
                     setDraftFrame(value);
@@ -283,7 +296,9 @@ function App() {
               }}
               onValueCommit={(values) => {
                 draggingTime.current = false;
+
                 const value = values[0];
+
                 if (value !== undefined) {
                   seek(value);
                 }
@@ -308,6 +323,7 @@ function App() {
               disabled={renderMode === 'isosurface'}
               onValueChange={(values) => {
                 const value = values[0];
+
                 if (value !== undefined) {
                   setDensity(value);
                 }
@@ -331,6 +347,7 @@ function App() {
               value={[exaggeration]}
               onValueChange={(values) => {
                 const value = values[0];
+
                 if (value !== undefined) {
                   setExaggeration(value);
                 }
@@ -378,17 +395,13 @@ function App() {
             view={view}
             onClose={closeInspector}
             onReload={reload}
-            {...(typeof dataset.volumeSource === 'string'
-              ? {
-                  slowRequests: {
-                    enabled: slowRequests,
-                    onChange: (enabled: boolean) => {
-                      setSlowRequests(enabled);
-                      reload();
-                    },
-                  },
-                }
-              : {})}
+            slowRequests={{
+              enabled: slowRequests,
+              onChange: (enabled: boolean) => {
+                setSlowRequests(enabled);
+                reload();
+              },
+            }}
           />
         </Suspense>
       ) : null}
@@ -415,14 +428,19 @@ function App() {
 
 const element =
   document.getElementById('root') ?? document.body.appendChild(document.createElement('div'));
+
 element.id = 'root';
+
 const root = createRoot(element);
+
 root.render(<App />);
+
 const pagehide = (event: PageTransitionEvent): void => {
   if (!event.persisted) {
     root.unmount();
   }
 };
+
 window.addEventListener('pagehide', pagehide);
 import.meta.hot?.dispose(() => {
   window.removeEventListener('pagehide', pagehide);

@@ -45,61 +45,6 @@ importers:
         specifier: 8.3.7
         version: 8.3.7(@types/node@25.9.9)(jiti@2.7.0)
 
-  examples/aem:
-    dependencies:
-      '@deck.gl-voxel/example-ui':
-        specifier: workspace:*
-        version: link:../ui
-      '@deck.gl/core':
-        specifier: 9.4.2
-        version: 9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))
-      '@deck.gl/layers':
-        specifier: 9.4.2
-        version: 9.4.2(@deck.gl/core@9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))))(@loaders.gl/core@4.5.4)(@luma.gl/core@9.4.2)(@luma.gl/engine@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))
-      '@luma.gl/webgpu':
-        specifier: 9.4.2
-        version: 9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))
-      '@math.gl/core':
-        specifier: 4.1.0
-        version: 4.1.0
-      '@math.gl/web-mercator':
-        specifier: 4.1.0
-        version: 4.1.0
-      deck.gl-voxel:
-        specifier: workspace:*
-        version: link:../../packages/deck.gl-voxel
-      deck.gl-voxel-zarr:
-        specifier: workspace:*
-        version: link:../../packages/deck.gl-voxel-zarr
-      fzstd:
-        specifier: 0.1.1
-        version: 0.1.1
-      hyparquet:
-        specifier: 1.25.5
-        version: 1.25.5
-      maplibre-gl:
-        specifier: 6.17.0
-        version: 6.17.0
-      react:
-        specifier: 19.3.1
-        version: 19.3.1
-      react-dom:
-        specifier: 19.3.1
-        version: 19.3.1(react@19.3.1)
-    devDependencies:
-      '@tailwindcss/vite':
-        specifier: 4.3.5
-        version: 4.3.5(vite@8.3.7(@types/node@25.9.9)(jiti@2.7.0))
-      '@types/react':
-        specifier: 19.3.0
-        version: 19.3.0
-      '@types/react-dom':
-        specifier: 19.3.0
-        version: 19.3.0(@types/react@19.3.0)
-      vite:
-        specifier: 8.3.7
-        version: 8.3.7(@types/node@25.9.9)(jiti@2.7.0)
-
   examples/maplibre:
     dependencies:
       '@deck.gl-voxel/example-ui':
@@ -114,18 +59,12 @@ importers:
       '@math.gl/core':
         specifier: 4.1.0
         version: 4.1.0
-      '@mattnucc/gribberish':
-        specifier: 1.10.0
-        version: 1.10.0
       deck.gl-voxel:
         specifier: workspace:*
         version: link:../../packages/deck.gl-voxel
       deck.gl-voxel-zarr:
         specifier: workspace:*
         version: link:../../packages/deck.gl-voxel-zarr
-      icechunk-js:
-        specifier: 0.7.1
-        version: 0.7.1(zarrita@0.7.7)
       maplibre-gl:
         specifier: 6.17.0
         version: 6.17.0
@@ -135,9 +74,6 @@ importers:
       react-dom:
         specifier: 19.3.1
         version: 19.3.1(react@19.3.1)
-      zarrita:
-        specifier: 0.7.7
-        version: 0.7.7
     devDependencies:
       '@tailwindcss/vite':
         specifier: 4.3.5
@@ -313,14 +249,6 @@ packages:
   '@deck.gl/core@9.4.2':
     resolution: {integrity: sha512-zA7X/iqxlHqMVTVM36sO9MOGrV+/pS8yHUwm4OEZVlsnqPqQLO1GEGhhiyhl6PbGUOKWGXejdWLQURsuHQLIag==}
 
-  '@deck.gl/layers@9.4.2':
-    resolution: {integrity: sha512-evWWLM5ASGGkfJpueOY+dPQlZQSIT6c+XhuzCqhFYeeC25nT6wbMQ6zLXdcwTJR7r5LBO5+zWVy+ICVndUi/zA==}
-    peerDependencies:
-      '@deck.gl/core': ~9.4.0
-      '@loaders.gl/core': ^4.4.3
-      '@luma.gl/core': ~9.4.0
-      '@luma.gl/engine': ~9.4.0
-
   '@deck.gl/mesh-layers@9.4.2':
     resolution: {integrity: sha512-wfmEHJNc5F4E3xe3vn2Y5Bu+mL3tNvjOO6DbZ0G1+Tr3j9IOtwf4LAB94QEXzcpd6g33ngk9Jymt239qj3U+cw==}
     peerDependencies:
@@ -336,14 +264,8 @@ packages:
   '@developmentseed/geozarr@0.10.0':
     resolution: {integrity: sha512-6MQXujBO11Xr18KXTN8iZKF2KbJp5kUoINpokyqsNWIWkyVyRMPQ0Ho+8fRw8qOlvT20/e2BV1igPW0LuLeaCA==}
 
-  '@emnapi/core@1.11.2':
-    resolution: {integrity: sha512-TC8MkTuZUtcTSiFeuC0ksCh9QIJ5+F21MvZ4Wn4ORfYaFJ/0dsiudv5tVkejgwZlwQ39jL9WWDe2lz8x0WglOA==}
-
-  '@emnapi/runtime@1.11.2':
-    resolution: {integrity: sha512-kyOl3X0DuTiT1h2ft8r2fYO8JYtU9a9Xis/zBSiGArNaagCOWx90N1k2wxp18czFDH+OgcWGb5ZP/XMt3dcyPA==}
-
-  '@emnapi/wasi-threads@1.2.2':
-    resolution: {integrity: sha512-c95qOXkHdydNKhscBTebqEC1CVAZpyqOfVfBzQ1qgzyl3gfeldUjIggDbIZgDKsHLgnsM+igH7TJ/eAasaVuMA==}
+  '@developmentseed/proj@0.10.0':
+    resolution: {integrity: sha512-zQn1c0Da3Ki0hf8qMavp4RWlQjNusyqcOlC78CQ6sIynYqvOdCjq/WjjG+VdYy/tiJqgg1WPDwGHf5jZC0aM7w==}
 
   '@floating-ui/core@1.8.0':
     resolution: {integrity: sha512-0CIZ5itps/8x7BG8dEIhs53BvCUH2PCoogtakwRTut+Arm58sJooJ0AuZhLw2HJYIR5cMLNPBSS728sPho2khQ==}
@@ -554,9 +476,6 @@ packages:
   '@math.gl/core@4.1.1':
     resolution: {integrity: sha512-8n6D+qHxydIfwS9+4d6vib70KfzjBjbh5XtkCu/NTF1s4tAoMz+WNNbExpcLhT56NzQbvqvKb54ud3w2+oQ+mA==}
 
-  '@math.gl/polygon@4.1.1':
-    resolution: {integrity: sha512-dfsCk0r3lt2pRJfFMOsWZDZFXscafQHCoVp+l+n86vphHcyK8DL3UdMiEAz45WcYapFKApBv78x3/luwtUMIyg==}
-
   '@math.gl/sun@4.1.0':
     resolution: {integrity: sha512-i3q6OCBLSZ5wgZVhXg+X7gsjY/TUtuFW/2KBiq/U1ypLso3S4sEykoU/MGjxUv1xiiGtr+v8TeMbO1OBIh/HmA==}
 
@@ -569,50 +488,9 @@ packages:
   '@math.gl/web-mercator@4.1.0':
     resolution: {integrity: sha512-HZo3vO5GCMkXJThxRJ5/QYUYRr3XumfT8CzNNCwoJfinxy5NtKUd7dusNTXn7yJ40UoB8FMIwkVwNlqaiRZZAw==}
 
-  '@mattnucc/gribberish-darwin-arm64@1.10.0':
-    resolution: {integrity: sha512-kAJKwGHg5eK+4roFWbfcyhDTVmTyU+nxN04xAIDgzULmEz86yB9QXW3cc9zpty11HMffcdsaH4Iw5MKj5NOvQw==}
-    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
-    cpu: [arm64]
-    os: [darwin]
-
-  '@mattnucc/gribberish-darwin-x64@1.10.0':
-    resolution: {integrity: sha512-qydDyXq/pvYWWTpoELHCIReXSX+UXuCdHQs3hA8uM9TyRoylJ8xRP8Rstangc5u82stwDLhBBI+Gsgkl6i8/ow==}
-    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
-    cpu: [x64]
-    os: [darwin]
-
-  '@mattnucc/gribberish-linux-x64-gnu@1.10.0':
-    resolution: {integrity: sha512-973Yag4lSleyIYjyunATSuCzfZrf0F8AbZfbTUds/ngJhXRsQ3oWIv6eDRhZKOosJgXvxUAkeEB4fr8AQ/560w==}
-    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
-    cpu: [x64]
-    os: [linux]
-    libc: [glibc]
-
-  '@mattnucc/gribberish-wasm32-wasi@1.10.0':
-    resolution: {integrity: sha512-ZIBrvz56gSSwThDA2HAK9hF3Zm+c1mzBrhAajXqhwu0hluGx2YF3i4Z744cSg+ONNqch9qXMbtTVxy8BSgnlpA==}
-    engines: {node: '>=14.17.0 <15.0.0-0 || >=15.12.0 <16.0.0-0 || >=16.0.0'}
-    cpu: [wasm32]
-
-  '@mattnucc/gribberish-win32-x64-msvc@1.10.0':
-    resolution: {integrity: sha512-R4g9TEgeGSHFBR3jGNE2qgtGSIhPAkR7XYy7nj2FilUUz0iRGmmBY5d3IRtgzVOoU0AJCOsqsJZ/jCT0V9Y1CA==}
-    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
-    cpu: [x64]
-    os: [win32]
-
-  '@mattnucc/gribberish@1.10.0':
-    resolution: {integrity: sha512-fkfcNulL0XcZQCtJThsECYldst9jx/4BeQ8GCblbJA7Urg0zUZJ57j+X8j4n/IbUW00LgW0Wgn5TYpGL3aFjFA==}
-    engines: {node: '>= 12.22.0 < 13 || >= 14.17.0 < 15 || >= 15.12.0 < 16 || >= 16.0.0'}
-
   '@msgpack/msgpack@3.1.3':
     resolution: {integrity: sha512-47XIizs9XZXvuJgoaJUIE2lFoID8ugvc0jzSHP+Ptfk8nTbnR8g788wv48N03Kx0UkAv559HWRQ3yzOgzlRNUA==}
     engines: {node: '>= 18'}
-
-  '@napi-rs/wasm-runtime@1.2.7':
-    resolution: {integrity: sha512-zJccwplOAbgfZju95IUHazLnx9RAPtPN2YGJXI6UbrgeaR9QfPjGrQL6ERkSAtnVCA4Q+83ApGyaX5zdpCaKkQ==}
-    engines: {node: ^20.19.0 || ^22.13.0 || >=23.5.0}
-    peerDependencies:
-      '@emnapi/core': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
-      '@emnapi/runtime': ^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3
 
   '@oxc-project/types@0.156.0':
     resolution: {integrity: sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw==}
@@ -1508,9 +1386,6 @@ packages:
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
 
-  '@tybys/wasm-util@0.10.5':
-    resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
-
   '@types/geojson@7946.0.16':
     resolution: {integrity: sha512-6C8nqWur3j98U6+lXDfTUWIfgvZU+EumvpHKcYjujKH7woYyLj2sUmff0tRhrqM7BohUw7Pz3ZB1jj2gW9Fvmg==}
 
@@ -1688,9 +1563,6 @@ packages:
   draco3d@1.5.7:
     resolution: {integrity: sha512-m6WCKt/erDXcw+70IJXnG7M3awwQPAsZvJGX5zY7beBqpELw6RDGkYVU0W43AFxye4pDZ5i2Lbyc/NNGqwjUVQ==}
 
-  earcut@2.2.4:
-    resolution: {integrity: sha512-/pjZsA1b4RPHbeWZQn66SWS8nZZWLQQ23oE3Eam7aroEFGEvwKAsJfZ9ytiEMycfzXWpca4FA9QIOehf7PocBQ==}
-
   earcut@3.2.4:
     resolution: {integrity: sha512-FHc6yNpnTORB0tM5kmZ03iD2mDuNakDE2lvf4Hw1XkfxtEHIGVi01B/GqUSwx+NcC1WGjidAfpTXzeALtPtfpg==}
 
@@ -1718,9 +1590,6 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
-  fzstd@0.1.1:
-    resolution: {integrity: sha512-dkuVSOKKwh3eas5VkJy1AW1vFpet8TA/fGmVA5krThl8YcOVE/8ZIoEA1+U1vEn5ckxxhLirSdY837azmbaNHA==}
-
   get-nonce@1.0.1:
     resolution: {integrity: sha512-FJhYRoDaiatfEkUK8HKlicmu/3SGFD51q3itKDGoSTysQJBnfOcxU5GxnhE1E6soB76MbT0MBtnKJuXyAx+96Q==}
     engines: {node: '>=6'}
@@ -1730,9 +1599,6 @@ packages:
 
   graceful-fs@4.2.12:
     resolution: {integrity: sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==}
-
-  hyparquet@1.25.5:
-    resolution: {integrity: sha512-YHEmaVX9ctI4uGzCdXHCPu8tEu2TJmO0H9s59z2JSe3kkc/S0Ltm+zpbJRCCLQWNu1SaocFcGCPTT2vl52BnTg==}
 
   icechunk-js@0.7.1:
     resolution: {integrity: sha512-vnjJtSR1V1xWqNmJ3Lwst7DRgKpAESd3b2TjMrepQIkgDaN5sXrl16Jpqr0xwqigX+50r5pAeE5KhPGFTHg3cA==}
@@ -1916,6 +1782,9 @@ packages:
   meshoptimizer@1.3.0:
     resolution: {integrity: sha512-2oZqMAcEEiCtXWUjIGtZ71oPx1B0ZxYGTqIKsXB1wzWFhleNsCFxQuUJzgCV706bRcwPWtMGf1odmQvAcqKkIw==}
 
+  mgrs@1.0.0:
+    resolution: {integrity: sha512-awNbTOqCxK1DBGjalK3xqWIstBZgN6fxsMSiXLs9/spqWkF2pAhb2rrYCFSsr1/tT7PhcDGjZndG8SWYn0byYA==}
+
   minimist@1.2.8:
     resolution: {integrity: sha512-2yyAR8qBkN3YuheJanUpWC5U3bb5osDywNB8RzDVlDwDHbocAJveqqj1u8+SVD7jkWT4yvsHCpWqqWqAxb0zCA==}
 
@@ -1969,6 +1838,14 @@ packages:
     resolution: {integrity: sha512-70vp3ZUYoPlFbF9uiTdXHUUCGEIp7d4+6p+8DYbkm2jP7x/3i/paXVF6dopSI3zd/CEitrZN1rc4i85xWmmXlg==}
     engines: {node: '>=14'}
     hasBin: true
+
+  proj4@2.23.0:
+    resolution: {integrity: sha512-vb1Z/dOztEyXg5JC2LgKc2ye+md4qUdwH/RLS0EUUMKzoIsAC2PT1IGKPIDv9qg51p7uONn93qTh9gtfh+GmOQ==}
+    peerDependencies:
+      geotiff: '*'
+    peerDependenciesMeta:
+      geotiff:
+        optional: true
 
   protocol-buffers-schema@3.6.1:
     resolution: {integrity: sha512-VG2K63Igkiv9p76tk1lilczEK1cT+kCjKtkdhw1dQZV3k3IXJbd3o6Ho8b9zJZaHSnT2hKe4I+ObmX9w6m5SmQ==}
@@ -2152,6 +2029,12 @@ packages:
       yaml:
         optional: true
 
+  wkt-parser@1.6.0:
+    resolution: {integrity: sha512-O2WMUagkdOKkgcfqZBUauysHVeifCwcs+zUd2QG7UIzVljLwK9g5xHUfL/TkQFwmQ3eF7oHFKGnMcb/kZdvbaw==}
+
+  wkt-parser@1.9.0:
+    resolution: {integrity: sha512-0muBykCBpbUgMPqmH+2rlvFlFwwH1kdgIMa0YbaQ/JZAlyWCv8Fa4HFSbEvZs2gYRaqJP/0D8xSI1G7Z4tn0vw==}
+
   zarrita@0.7.7:
     resolution: {integrity: sha512-OxqPFBEHbqtupl3Y9ZX37nXrAbk0UljXdr6ykHiFaz/1vXnb9/EYHXCWjPQ3syc4Ssdu//s8INVgeJHThMF8dA==}
 
@@ -2225,22 +2108,6 @@ snapshots:
     transitivePeerDependencies:
       - '@luma.gl/webgpu'
 
-  '@deck.gl/layers@9.4.2(@deck.gl/core@9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))))(@loaders.gl/core@4.5.4)(@luma.gl/core@9.4.2)(@luma.gl/engine@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))':
-    dependencies:
-      '@deck.gl/core': 9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))
-      '@loaders.gl/core': 4.5.4
-      '@loaders.gl/images': 4.5.4(@loaders.gl/core@4.5.4)
-      '@loaders.gl/schema': 4.5.4
-      '@luma.gl/core': 9.4.2
-      '@luma.gl/engine': 9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))
-      '@luma.gl/shadertools': 9.4.2(@luma.gl/core@9.4.2)
-      '@mapbox/tiny-sdf': 2.3.0
-      '@math.gl/core': 4.1.0
-      '@math.gl/polygon': 4.1.1
-      '@math.gl/web-mercator': 4.1.0
-      '@types/geojson': 7946.0.16
-      earcut: 2.2.4
-
   '@deck.gl/mesh-layers@9.4.2(@deck.gl/core@9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))))(@loaders.gl/core@4.5.4)(@luma.gl/core@9.4.2)(@luma.gl/engine@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))(@luma.gl/gltf@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/engine@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))(texture-compressor@1.0.2)':
     dependencies:
       '@deck.gl/core': 9.4.2(@luma.gl/webgpu@9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2)))
@@ -2261,21 +2128,12 @@ snapshots:
       '@developmentseed/affine': 0.10.0
       zod: 4.6.7
 
-  '@emnapi/core@1.11.2':
+  '@developmentseed/proj@0.10.0':
     dependencies:
-      '@emnapi/wasi-threads': 1.2.2
-      tslib: 2.9.1
-    optional: true
-
-  '@emnapi/runtime@1.11.2':
-    dependencies:
-      tslib: 2.9.1
-    optional: true
-
-  '@emnapi/wasi-threads@1.2.2':
-    dependencies:
-      tslib: 2.9.1
-    optional: true
+      proj4: 2.23.0
+      wkt-parser: 1.6.0
+    transitivePeerDependencies:
+      - geotiff
 
   '@floating-ui/core@1.8.0':
     dependencies:
@@ -2589,10 +2447,6 @@ snapshots:
     dependencies:
       '@math.gl/types': 4.1.1
 
-  '@math.gl/polygon@4.1.1':
-    dependencies:
-      '@math.gl/core': 4.1.1
-
   '@math.gl/sun@4.1.0': {}
 
   '@math.gl/types@4.1.0': {}
@@ -2603,41 +2457,7 @@ snapshots:
     dependencies:
       '@math.gl/core': 4.1.0
 
-  '@mattnucc/gribberish-darwin-arm64@1.10.0':
-    optional: true
-
-  '@mattnucc/gribberish-darwin-x64@1.10.0':
-    optional: true
-
-  '@mattnucc/gribberish-linux-x64-gnu@1.10.0':
-    optional: true
-
-  '@mattnucc/gribberish-wasm32-wasi@1.10.0':
-    dependencies:
-      '@emnapi/core': 1.11.2
-      '@emnapi/runtime': 1.11.2
-      '@napi-rs/wasm-runtime': 1.2.7(@emnapi/core@1.11.2)(@emnapi/runtime@1.11.2)
-    optional: true
-
-  '@mattnucc/gribberish-win32-x64-msvc@1.10.0':
-    optional: true
-
-  '@mattnucc/gribberish@1.10.0':
-    optionalDependencies:
-      '@mattnucc/gribberish-darwin-arm64': 1.10.0
-      '@mattnucc/gribberish-darwin-x64': 1.10.0
-      '@mattnucc/gribberish-linux-x64-gnu': 1.10.0
-      '@mattnucc/gribberish-wasm32-wasi': 1.10.0
-      '@mattnucc/gribberish-win32-x64-msvc': 1.10.0
-
   '@msgpack/msgpack@3.1.3': {}
-
-  '@napi-rs/wasm-runtime@1.2.7(@emnapi/core@1.11.2)(@emnapi/runtime@1.11.2)':
-    dependencies:
-      '@emnapi/core': 1.11.2
-      '@emnapi/runtime': 1.11.2
-      '@tybys/wasm-util': 0.10.5
-    optional: true
 
   '@oxc-project/types@0.156.0': {}
 
@@ -3516,11 +3336,6 @@ snapshots:
       tailwindcss: 4.3.5
       vite: 8.3.7(@types/node@25.9.9)(jiti@2.7.0)
 
-  '@tybys/wasm-util@0.10.5':
-    dependencies:
-      tslib: 2.9.1
-    optional: true
-
   '@types/geojson@7946.0.16': {}
 
   '@types/node@25.9.9':
@@ -3637,8 +3452,6 @@ snapshots:
 
   draco3d@1.5.7: {}
 
-  earcut@2.2.4: {}
-
   earcut@3.2.4: {}
 
   enhanced-resolve@5.27.0:
@@ -3657,15 +3470,11 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
-  fzstd@0.1.1: {}
-
   get-nonce@1.0.1: {}
 
   gl-matrix@3.4.4: {}
 
   graceful-fs@4.2.12: {}
-
-  hyparquet@1.25.5: {}
 
   icechunk-js@0.7.1(zarrita@0.7.7):
     dependencies:
@@ -3815,6 +3624,8 @@ snapshots:
 
   meshoptimizer@1.3.0: {}
 
+  mgrs@1.0.0: {}
+
   minimist@1.2.8: {}
 
   mjolnir.js@3.1.1: {}
@@ -3852,6 +3663,11 @@ snapshots:
   potpack@2.1.0: {}
 
   prettier@3.10.1: {}
+
+  proj4@2.23.0:
+    dependencies:
+      mgrs: 1.0.0
+      wkt-parser: 1.9.0
 
   protocol-buffers-schema@3.6.1: {}
 
@@ -4062,6 +3878,10 @@ snapshots:
       '@types/node': 25.9.9
       fsevents: 2.3.3
       jiti: 2.7.0
+
+  wkt-parser@1.6.0: {}
+
+  wkt-parser@1.9.0: {}
 
   zarrita@0.7.7:
     dependencies:

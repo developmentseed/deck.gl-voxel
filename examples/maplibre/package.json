@@ -11,12 +11,9 @@
     "@deck.gl/core": "9.4.2",
     "@luma.gl/webgpu": "9.4.2",
     "@math.gl/core": "4.1.0",
-    "@mattnucc/gribberish": "1.10.0",
     "deck.gl-voxel": "workspace:*",
     "deck.gl-voxel-zarr": "workspace:*",
-    "icechunk-js": "0.7.1",
     "maplibre-gl": "6.17.0",
-    "zarrita": "0.7.7",
     "@deck.gl-voxel/example-ui": "workspace:*",
     "react": "19.3.1",
     "react-dom": "19.3.1"
