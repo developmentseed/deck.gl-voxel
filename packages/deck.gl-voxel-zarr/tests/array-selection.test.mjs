@@ -8,14 +8,8 @@ import {
   root,
   withConsolidatedMetadata,
 } from 'zarrita';
-import {
-  discoverMultiscaleFields,
-  discoverZarrFields,
-  openZarrField,
-  openZarrStore,
-  openZarrVolumeReader,
-} from '../dist/index.js';
-import { readGeoZarrAttributes } from '../dist/zarr/geozarr-metadata.js';
+import { readGeoZarrAttributes } from '../dist/arrays/geozarr-attributes.js';
+import { discoverZarrFields, openZarrField, openZarrStore } from '../dist/index.js';
 
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
 const group = (attributes = {}) => ({ zarr_format: 3, node_type: 'group', attributes });
@@ -34,9 +28,11 @@ const array = (dataType = 'float32', shape = [1, 1, 1]) => ({
 
 function fixture(nodes, { consolidated = true, listPaths } = {}) {
   const root = group();
+
   if (consolidated) {
     root.consolidated_metadata = { kind: 'inline', must_understand: false, metadata: nodes };
   }
+
   const files = new Map([
     ['/zarr.json', encode(root)],
     ...Object.entries(nodes).map(([path, metadata]) => [`/${path}/zarr.json`, encode(metadata)]),
@@ -47,10 +43,12 @@ function fixture(nodes, { consolidated = true, listPaths } = {}) {
       options?.signal?.throwIfAborted();
       reads.push(path);
       assert.ok(!path.includes('/c/'), 'Discovery must not read array chunks');
+
       return files.get(path);
     },
     ...(listPaths && { listPaths }),
   };
+
   return { source, files, reads };
 }
 
@@ -78,6 +76,7 @@ test('multiscale groups are listed once without their levels or helper arrays', 
     temperature: array(),
   });
   const fields = await discoverZarrFields(await openZarrStore(data.source));
+
   assert.deepEqual(
     fields.map((field) => [field.path, field.kind]),
     [
@@ -92,6 +91,7 @@ test('root arrays and root multiscale groups can be selected without a path list
   for (const metadata of [array(), multiscale()]) {
     const store = await openZarrStore(new Map([['/zarr.json', encode(metadata)]]));
     const fields = await discoverZarrFields(store);
+
     assert.equal(fields.length, 1);
     assert.equal(fields[0].path, '/');
     assert.equal((await openZarrField(store)).kind, metadata.node_type);
@@ -106,6 +106,7 @@ test('discovery keeps listing order when levels appear before their field groups
     alpha: multiscale(),
   });
   const fields = await discoverZarrFields(await openZarrStore(data.source));
+
   assert.deepEqual(
     fields.map((field) => field.path),
     ['/beta', '/alpha'],
@@ -117,6 +118,7 @@ test('an explicit field works without listing and normalizes trailing slashes', 
   const data = fixture({ temperature: array() }, { consolidated: false });
   const store = await openZarrStore(data.source);
   const field = await openZarrField(store, { field: '/temperature/' });
+
   assert.equal(field.path, '/temperature');
   assert.deepEqual(data.reads, ['/zarr.json', '/temperature/zarr.json']);
   await assert.rejects(
@@ -137,6 +139,7 @@ test('an exact discovery path does not enumerate unrelated fields', async () => 
       [capability]: () => assert.fail('Exact field selection must not enumerate paths'),
     });
     const fields = await discoverZarrFields(store, { path: 'cloud' });
+
     assert.deepEqual(
       fields.map((field) => field.path),
       ['/cloud'],
@@ -152,10 +155,12 @@ test('an exact field request preserves failures instead of falling back to enume
         if (path === '/zarr.json') {
           return encode(group());
         }
+
         throw failure;
       },
       listPaths: () => assert.fail('A failed field request must not trigger enumeration'),
     });
+
     await assert.rejects(
       discoverZarrFields(store, { path: 'cloud' }),
       (error) => error === failure,
@@ -180,6 +185,7 @@ test('selected arrays inherit only direct-parent map metadata and keep their own
   const store = await openZarrStore(data.source);
   const field = await openZarrField(store, { field: 'parent/temperature' });
   const attributes = await readGeoZarrAttributes(root(field.store), field, {});
+
   assert.deepEqual(attributes, {
     'spatial:dimensions': ['y', 'x'],
     'spatial:transform': transform,
@@ -191,14 +197,19 @@ test('selected arrays inherit only direct-parent map metadata and keep their own
 
 test('parent metadata lookup stops at the direct parent and tolerates omitted array attributes', async () => {
   const metadata = array();
+
   delete metadata.attributes;
+
   const data = fixture({ parent: group(), 'parent/temperature': metadata });
   const rootMetadata = JSON.parse(new TextDecoder().decode(data.files.get('/zarr.json')));
+
   rootMetadata.attributes = { 'proj:code': 'EPSG:4326', 'spatial:dimensions': ['y', 'x'] };
   data.files.set('/zarr.json', encode(rootMetadata));
+
   const field = await openZarrField(await openZarrStore(data.source), {
     field: 'parent/temperature',
   });
+
   assert.deepEqual(await readGeoZarrAttributes(root(field.store), field, {}), {});
 });
 
@@ -208,6 +219,7 @@ test('ordinary groups with omitted attributes do not break field discovery', asy
     'container/temperature': array(),
   });
   const fields = await discoverZarrFields(await openZarrStore(data.source));
+
   assert.deepEqual(
     fields.map((field) => field.path),
     ['/container/temperature'],
@@ -216,10 +228,12 @@ test('ordinary groups with omitted attributes do not break field discovery', asy
 
 test('selection uses the only field and reports every candidate when it is ambiguous', async () => {
   const single = fixture({ temperature: array() });
+
   assert.equal((await openZarrField(await openZarrStore(single.source))).path, '/temperature');
 
   const ambiguous = fixture({ temperature: array(), height: array('float32', [1]) });
   const store = await openZarrStore(ambiguous.source);
+
   await assert.rejects(
     openZarrField(store),
     /Multiple Zarr fields.*\/temperature.*\/height.*Set field/,
@@ -231,6 +245,7 @@ test('selection uses the only field and reports every candidate when it is ambig
 test('an explicit missing field rejects instead of selecting a different field', async () => {
   const data = fixture({ temperature: array() });
   const store = await openZarrStore(data.source);
+
   await assert.rejects(openZarrField(store, { field: 'missing' }), NotFoundError);
   assert.deepEqual(data.reads, ['/zarr.json', '/missing/zarr.json']);
 });
@@ -253,6 +268,7 @@ test('known paths are deduplicated and discovery respects group boundaries', asy
     },
   );
   const fields = await discoverZarrFields(await openZarrStore(data.source), { path: '/survey/' });
+
   assert.deepEqual(
     fields.map((field) => field.path),
     ['/survey/cloud'],
@@ -267,18 +283,17 @@ test('Icechunk node listing enables discovery without consolidated metadata', as
       consolidated: false,
     },
   );
+
   context.mock.method(IcechunkStore, 'open', async () => ({
     get: data.source.get,
     listNodes: () => ['/', '/cloud', '/cloud/0', '/temperature'].map((path) => ({ path })),
   }));
+
   const store = await openZarrStore('https://fixture.test/weather.icechunk');
+
   assert.deepEqual(
     (await discoverZarrFields(store)).map((field) => field.path),
     ['/cloud', '/temperature'],
-  );
-  assert.deepEqual(
-    (await discoverMultiscaleFields(store)).map((field) => field.path),
-    ['cloud'],
   );
   assert.ok(!data.reads.includes('/.zmetadata'));
 });
@@ -289,6 +304,7 @@ test('backend paths supplement a partial consolidated metadata', async () => {
     { temperature, humidity: array() },
     { listPaths: () => ['/temperature', '/humidity'] },
   );
+
   data.files.set(
     '/zarr.json',
     encode({
@@ -296,7 +312,9 @@ test('backend paths supplement a partial consolidated metadata', async () => {
       consolidated_metadata: { kind: 'inline', must_understand: false, metadata: { temperature } },
     }),
   );
+
   const fields = await discoverZarrFields(await openZarrStore(data.source));
+
   assert.deepEqual(
     fields.map((field) => field.path),
     ['/temperature', '/humidity'],
@@ -324,16 +342,19 @@ test('v2 consolidated discovery delegates metadata normalization to Zarrita', as
   const raw = {
     async get(path) {
       reads.push(path);
+
       return path === '/.zmetadata' ? encode({ zarr_consolidated_format: 1, metadata }) : undefined;
     },
   };
   const store = await openZarrStore(raw);
   const fields = await discoverZarrFields(store);
+
   assert.equal(fields[0].dtype, 'float32');
   assert.equal(fields[0].attrs.units, 'K');
   assert.deepEqual(reads, ['/zarr.json', '/.zmetadata']);
 
   const consolidated = await withConsolidatedMetadata(raw, { format: 'v2' });
+
   reads.length = 0;
   assert.equal(
     (await discoverZarrFields(await openZarrStore(consolidated)))[0].path,
@@ -344,8 +365,11 @@ test('v2 consolidated discovery delegates metadata normalization to Zarrita', as
 
 test('field discovery accepts unknown codecs without loading or decoding them', async () => {
   const metadata = array();
+
   metadata.codecs.push({ name: 'not-registered', configuration: {} });
+
   const fields = await discoverZarrFields(await openZarrStore(fixture({ cloud: metadata }).source));
+
   assert.equal(fields[0].path, '/cloud');
 });
 
@@ -365,6 +389,7 @@ test('v2 root arrays can be selected without consolidated metadata or listing', 
     ['/.zattrs', encode({ units: 'm' })],
   ]);
   const field = await openZarrField(await openZarrStore(files));
+
   assert.equal(field.path, '/');
   assert.equal(field.dtype, 'int16');
   assert.equal(field.attrs.units, 'm');
@@ -378,6 +403,7 @@ test('opening a field keeps array extensions and does not retain its opening sig
   const scale = defineArrayExtension((field) => ({
     async getChunk(coords, options) {
       const chunk = await field.getChunk(coords, options);
+
       return { ...chunk, data: Float32Array.from(chunk.data, (value) => value * 2) };
     },
   }));
@@ -386,6 +412,7 @@ test('opening a field keeps array extensions and does not retain its opening sig
   });
   const opening = new AbortController();
   const field = await openZarrField(await openZarrStore(extended), { signal: opening.signal });
+
   opening.abort();
   assert.deepEqual([...(await field.getChunk([0, 0, 0])).data], [6]);
 });
@@ -402,10 +429,13 @@ test('malformed consolidated metadata and multiscale declarations reject instead
     ['/zarr.json', new TextEncoder().encode('{invalid')],
   ]) {
     const store = await openZarrStore(new Map([[path, bytes]]));
+
     await assert.rejects(discoverZarrFields(store), /metadata|JSON|property/i);
   }
+
   for (const multiscales of [{ layout: [] }, { layout: [{ asset: 3 }] }]) {
     const data = fixture({ cloud: group({ multiscales }) });
+
     await assert.rejects(
       discoverZarrFields(await openZarrStore(data.source)),
       /Invalid multiscale layout at \/cloud/,
@@ -415,8 +445,11 @@ test('malformed consolidated metadata and multiscale declarations reject instead
 
 test('null consolidated metadata from an older writer is treated as absent', async () => {
   const data = fixture({ temperature: array() }, { consolidated: false });
+
   data.files.set('/zarr.json', encode({ ...group(), consolidated_metadata: null }));
+
   const field = await openZarrField(await openZarrStore(data.source), { field: 'temperature' });
+
   assert.equal(field.path, '/temperature');
 });
 
@@ -434,12 +467,15 @@ test('discovery cancellation stops metadata reads and preserves the cancellation
     listPaths: data.source.listPaths,
     async get(path, options) {
       const bytes = await data.source.get(path, options);
+
       if (path === '/temperature/zarr.json') {
         controller.abort(reason);
       }
+
       return bytes;
     },
   });
+
   await assert.rejects(
     discoverZarrFields(store, { signal: controller.signal }),
     (error) => error === reason,
@@ -458,7 +494,9 @@ test('cancellation reaches a pending v2 consolidated metadata request', async ()
       if (path !== '/.zmetadata') {
         return undefined;
       }
+
       start();
+
       return new Promise((_resolve, reject) => {
         options.signal.addEventListener('abort', () => reject(options.signal.reason), {
           once: true,
@@ -469,39 +507,8 @@ test('cancellation reaches a pending v2 consolidated metadata request', async ()
   const discovery = discoverZarrFields(store, { signal: controller.signal });
   const reason = new Error('V2 metadata cancelled');
   const rejected = assert.rejects(discovery, (error) => error === reason);
+
   await started;
   controller.abort(reason);
   await rejected;
-});
-
-test('volume readers use shared discovery when field is omitted', async () => {
-  const data = fixture({ temperature: array() });
-  data.source.get = async (path) =>
-    path === '/temperature/c/0/0/0'
-      ? new Uint8Array(new Float32Array([8]).buffer)
-      : data.files.get(path);
-  const reader = await openZarrVolumeReader(data.source, {
-    layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
-  });
-  try {
-    assert.deepEqual([...(await reader.readFrame(0)).values], [8]);
-  } finally {
-    reader.dispose();
-  }
-});
-
-test('volume field opening supports omitted attributes without reading scalar values', async () => {
-  const metadata = array();
-  delete metadata.attributes;
-  const data = fixture({ temperature: metadata });
-  const reader = await openZarrVolumeReader(data.source, {
-    field: 'temperature',
-    layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
-  });
-  try {
-    assert.deepEqual(reader.geometry.dimensions, [1, 1, 1]);
-    assert.deepEqual(data.reads, ['/zarr.json']);
-  } finally {
-    reader.dispose();
-  }
 });

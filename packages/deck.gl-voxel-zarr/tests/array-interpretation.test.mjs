@@ -1,17 +1,14 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { readCoordinateMetadata, readCoordinateRole } from '../dist/arrays/coordinate-metadata.js';
+import { readValueMetadata } from '../dist/arrays/value-decoding.js';
+import { getRegularVerticalAxis } from '../dist/grid-preparation/vertical-coordinates.js';
 import {
   openZarrField,
   openZarrStore,
   readFieldMetadata,
   readVerticalValues,
 } from '../dist/index.js';
-import {
-  readCoordinateMetadata,
-  readCoordinateRole,
-  readRegularVerticalAxis,
-} from '../dist/zarr/coordinates.js';
-import { readValueMetadata } from '../dist/zarr/value-metadata.js';
 
 const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
 const group = (attributes = {}) => ({ zarr_format: 3, node_type: 'group', attributes });
@@ -40,9 +37,11 @@ async function fixture(nodes, chunks = {}) {
     async get(path, options) {
       options?.signal?.throwIfAborted();
       reads.push(path);
+
       return files.get(path);
     },
   });
+
   return { store, reads, files, field: (path) => openZarrField(store, { field: path }) };
 }
 
@@ -77,6 +76,7 @@ test('CF metadata resolves axis roles and packing without reading any chunks', a
     lon: array([2], ['lon'], { standard_name: 'longitude', units: 'degrees_east' }),
   });
   const metadata = await readFieldMetadata(await data.field('temperature'));
+
   assert.deepEqual(
     metadata.dimensions.map((dimension) => dimension.role),
     [null, 'time', 'z', 'y', 'x'],
@@ -91,7 +91,9 @@ test('CF metadata resolves axis roles and packing without reading any chunks', a
     validMin: 0,
     validMax: 1000,
   });
+
   const depth = metadata.coordinates.find((coordinate) => coordinate.role === 'z');
+
   assert.equal(depth.positive, 'down');
   assert.equal(depth.boundsPath, '/depth_bounds');
   assert.equal(
@@ -119,11 +121,13 @@ test('GeoZarr metadata uses shared utilities while callers choose a declared res
     'cloud/z': array([2], ['z'], { units: 'm', positive: 'up' }),
   });
   const node = await data.field('cloud');
+
   for (const [defaultLevel, expected] of [
     ['finest', '0'],
     ['coarsest', '1'],
   ]) {
     const metadata = await readFieldMetadata(node, { defaultLevel, verticalCoordinates: 'z' });
+
     assert.equal(metadata.level.path, expected);
     assert.equal(metadata.geoZarr.crs.code, 'EPSG:3857');
     assert.deepEqual(
@@ -132,6 +136,7 @@ test('GeoZarr metadata uses shared utilities while callers choose a declared res
     );
     assert.ok(data.reads.every((path) => !path.includes('/c/')));
   }
+
   await assert.rejects(readFieldMetadata(node, { levelPath: 'missing' }), /does not exist/);
 });
 
@@ -152,6 +157,7 @@ test('per-column physical heights remain lazy and model indices do not become he
     verticalCoordinates: 'height',
   });
   const height = metadata.coordinates.find((coordinate) => coordinate.role === 'z');
+
   assert.deepEqual(height.array.shape, [2, 3, 2, 2]);
   assert.ok(data.reads.every((path) => !path.includes('/c/')));
   await assert.rejects(readVerticalValues(height), /one-dimensional/);
@@ -172,6 +178,7 @@ test('GeoZarr reads non-spatial dimension coordinates without guessing their nam
     }),
   });
   const metadata = await readFieldMetadata(await data.field('values'));
+
   assert.deepEqual(
     metadata.dimensions.map((dimension) => dimension.role),
     ['time', 'y', 'x'],
@@ -186,6 +193,7 @@ test('one-dimensional auxiliary coordinates must belong to a matching field dime
     values: array([2], ['z'], { coordinates: 'height' }),
     height: array([2], ['other'], { standard_name: 'height', units: 'm' }),
   });
+
   await assert.rejects(
     readFieldMetadata(await data.field('values')),
     /matching named field dimensions/,
@@ -210,6 +218,7 @@ test('a supplied physical height replaces model coordinates even in the auxiliar
     verticalDimension: 'level',
     verticalCoordinates: 'height',
   });
+
   assert.deepEqual(
     metadata.dimensions.map((dimension) => dimension.role),
     ['z', null],
@@ -230,6 +239,7 @@ test('an explicit vertical role associates an unnamed coordinate without guessin
     axes: ['z', 'y', 'x'],
     verticalCoordinates: 'height',
   });
+
   assert.equal(metadata.coordinates[0].role, 'z');
   assert.ok(data.reads.every((path) => !path.includes('/c/')));
   data.files.set('/height/zarr.json', encode(array([4], undefined, { units: 'm' })));
@@ -261,9 +271,15 @@ test('packed depth centers convert to positive-up meters before regular geometry
   );
   const coordinate = readCoordinateMetadata(await data.field('depth'), { role: 'z' });
   const values = await readVerticalValues(coordinate);
+
   assert.ok(Math.abs(values[0] + 2.1) < 1e-10);
   assert.ok(Math.abs(values[2] + 6.1) < 1e-10);
-  const axis = await readRegularVerticalAxis(coordinate, 3);
+
+  const axis = getRegularVerticalAxis({
+    layout: 'axis',
+    centers: await readVerticalValues(coordinate),
+  });
+
   assert.ok(Math.abs(axis.origin + 1.1) < 1e-10);
   assert.ok(Math.abs(axis.spacing + 2) < 1e-10);
   assert.equal(axis.count, 3);
@@ -281,11 +297,15 @@ test('irregular and descending depth axes keep their physical positions', async 
       },
     );
     const coordinate = readCoordinateMetadata(await data.field('depth'));
+
     assert.deepEqual(
       [...(await readVerticalValues(coordinate))],
       source.map((value) => -value),
     );
-    await assert.rejects(readRegularVerticalAxis(coordinate, 3), /uniformly spaced/);
+    assert.equal(
+      getRegularVerticalAxis({ layout: 'axis', centers: await readVerticalValues(coordinate) }),
+      undefined,
+    );
   }
 });
 
@@ -297,8 +317,12 @@ test('regular depth keeps its direction at a zero cell edge', async () => {
     },
   );
   const coordinate = readCoordinateMetadata(await data.field('depth'));
-  const axis = await readRegularVerticalAxis(coordinate, 2);
-  assert.ok(Object.is(axis.origin, -0));
+  const axis = getRegularVerticalAxis({
+    layout: 'axis',
+    centers: await readVerticalValues(coordinate),
+  });
+
+  assert.equal(axis.origin, 0);
   assert.equal(axis.spacing, -10);
 });
 
@@ -315,6 +339,7 @@ test('coordinate values allow zero and reject missing or repeated positions', as
       },
     );
     const coordinate = readCoordinateMetadata(await data.field('height'));
+
     if (values[1] === 1) {
       assert.deepEqual([...(await readVerticalValues(coordinate))], [0, 1]);
     } else {
@@ -328,6 +353,7 @@ test('multidimensional height references must match named field dimensions', asy
     values: array([2, 3], ['z', 'x'], { coordinates: 'height' }),
     height: array([2, 4], ['z', 'x'], { standard_name: 'height', units: 'm' }),
   });
+
   await assert.rejects(
     readFieldMetadata(await data.field('values'), { axes: ['z', 'x'] }),
     /matching named field dimensions/,
@@ -344,6 +370,7 @@ test('missing coordinates are rejected before packing and zero fill values stay 
   );
   const node = await data.field('height');
   const coordinate = readCoordinateMetadata(node, { role: 'z' });
+
   await assert.rejects(readVerticalValues(coordinate), /missing values/);
   assert.deepEqual(readValueMetadata(node).missingValues, [-9]);
   assert.equal(readValueMetadata(node).fillValue, 0);
@@ -355,12 +382,14 @@ test('float32 coordinate markers match the stored precision', async () => {
     { 'height/c/0': new Float32Array([0, 1.1]) },
   );
   const coordinate = readCoordinateMetadata(await data.field('height'), { role: 'z' });
+
   await assert.rejects(readVerticalValues(coordinate), /missing values/);
 });
 
 test('unsupported physical coordinates and inconsistent role metadata fail explicitly', async () => {
   assert.throws(() => readCoordinateRole({ axis: 'X', standard_name: 'latitude' }), /disagrees/);
   assert.throws(() => readCoordinateRole({ axis: 'Q' }), /CF coordinate axis/);
+
   for (const attrs of [
     { axis: 'Z', units: 'Mm' },
     { axis: 'Z', units: 'constructor' },
@@ -370,6 +399,7 @@ test('unsupported physical coordinates and inconsistent role metadata fail expli
   ]) {
     const data = await fixture({ level: array([2], ['level'], attrs) });
     const node = await data.field('level');
+
     assert.throws(() => readCoordinateMetadata(node), /physical.height/);
     assert.ok(data.reads.every((path) => !path.includes('/c/')));
   }
@@ -379,6 +409,7 @@ test('explicit roles work for unnamed arrays and do not trigger coordinate guess
   const metadata = array([2, 2, 2], undefined);
   const data = await fixture({ values: metadata });
   const field = await readFieldMetadata(await data.field('values'), { axes: ['z', 'y', 'x'] });
+
   assert.deepEqual(
     field.dimensions.map((dimension) => dimension.role),
     ['z', 'y', 'x'],
@@ -393,6 +424,7 @@ test('invalid dimension names and coordinate sizes fail before scalar reads', as
     longitude: array([2], ['longitude'], { units: 'degrees_east' }),
     duplicate: array([2, 2], ['x', 'x']),
   });
+
   await assert.rejects(readFieldMetadata(await data.field('values')), /does not match/);
   await assert.rejects(readFieldMetadata(await data.field('duplicate')), /unique/);
   assert.ok(data.reads.every((path) => !path.includes('/c/')));
@@ -408,6 +440,7 @@ test('malformed value metadata is rejected without decoding scalar chunks', asyn
   ]) {
     const data = await fixture({ values: array([2], ['x'], attrs) });
     const node = await data.field('values');
+
     assert.throws(() => readValueMetadata(node), /scale_factor|add_offset|valid|missing_value/);
     assert.ok(data.reads.every((path) => !path.includes('/c/')));
   }
@@ -416,26 +449,32 @@ test('malformed value metadata is rejected without decoding scalar chunks', asyn
 test('Xarray floating-point fill markers are decoded from metadata without reading chunks', async () => {
   const encodedMarker = (value) => {
     const bytes = Buffer.alloc(8);
+
     bytes.writeDoubleLE(value);
+
     return bytes.toString('base64');
   };
+
   for (const dtype of ['float32', 'float64']) {
     for (const marker of [-9999, Number.NaN]) {
       const data = await fixture({
         values: array([2], ['height'], { _FillValue: encodedMarker(marker) }, dtype),
       });
       const metadata = await readFieldMetadata(await data.field('values'));
+
       assert.deepEqual(metadata.values.missingValues, [marker]);
       assert.equal(metadata.values.fillValue, 0);
       assert.ok(data.reads.every((path) => !path.includes('/c/')));
     }
   }
+
   for (const [dtype, marker] of [
     ['float32', 'invalid'],
     ['float64', Buffer.from('short').toString('base64')],
     ['int16', encodedMarker(-9)],
   ]) {
     const data = await fixture({ values: array([2], ['height'], { _FillValue: marker }, dtype) });
+
     await assert.rejects(
       readFieldMetadata(await data.field('values')),
       /numeric missing-value markers/,
@@ -453,6 +492,7 @@ test('metadata opening does not retain its signal for later coordinate reads', a
   );
   const opening = new AbortController();
   const metadata = await readFieldMetadata(await data.field('values'), { signal: opening.signal });
+
   opening.abort();
   assert.deepEqual([...(await readVerticalValues(metadata.coordinates[0]))], [1000, 2000]);
 });
@@ -485,10 +525,40 @@ test('v2 dimension attributes use the same coordinate interpretation', async () 
   ]);
   const store = await openZarrStore(files);
   const metadata = await readFieldMetadata(await openZarrField(store, { field: 'value' }));
+
   assert.deepEqual(
     metadata.dimensions.map((dimension) => dimension.role),
     ['z', 'y', 'x'],
   );
+});
+
+test('legacy v3 dimension attributes remain supported while native names take precedence', async () => {
+  const data = await fixture({
+    legacy: array([2, 1, 1], undefined, { _ARRAY_DIMENSIONS: ['depth', 'lat', 'lon'] }),
+    native: array([2, 1, 1], ['depth', 'lat', 'lon'], { _ARRAY_DIMENSIONS: ['ignored'] }),
+    depth: array([2], undefined, {
+      _ARRAY_DIMENSIONS: ['depth'],
+      standard_name: 'depth',
+      units: 'm',
+    }),
+    lat: array([1], ['lat'], { units: 'degrees_north' }),
+    lon: array([1], ['lon'], { units: 'degrees_east' }),
+  });
+
+  for (const path of ['legacy', 'native']) {
+    const metadata = await readFieldMetadata(await data.field(path));
+
+    assert.deepEqual(
+      metadata.dimensions.map((dimension) => dimension.name),
+      ['depth', 'lat', 'lon'],
+    );
+    assert.deepEqual(
+      metadata.dimensions.map((dimension) => dimension.role),
+      ['z', 'y', 'x'],
+    );
+  }
+
+  assert.ok(data.reads.every((path) => !path.includes('/c/')));
 });
 
 test('coordinate metadata cancellation reaches the request and keeps its reason', async () => {
@@ -502,13 +572,17 @@ test('coordinate metadata cancellation reaches the request and keeps its reason'
       if (path === '/zarr.json') {
         return encode(group());
       }
+
       if (path === '/value/zarr.json') {
         return encode(array([2], ['height']));
       }
+
       if (path !== '/height/zarr.json') {
         return undefined;
       }
+
       start();
+
       return new Promise((_resolve, reject) => {
         options.signal.addEventListener('abort', () => reject(options.signal.reason), {
           once: true,
@@ -520,6 +594,7 @@ test('coordinate metadata cancellation reaches the request and keeps its reason'
   const metadata = readFieldMetadata(field, { signal: controller.signal });
   const reason = new Error('Coordinate metadata cancelled');
   const rejected = assert.rejects(metadata, (error) => error === reason);
+
   await started;
   controller.abort(reason);
   await rejected;

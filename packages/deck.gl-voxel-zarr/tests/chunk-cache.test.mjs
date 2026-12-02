@@ -30,9 +30,9 @@ test('queued reads honor priority, promotion, concurrency and cancellation', asy
   await until(() => pending.has('active'));
   const far = cache.read('far', signal, 10);
   const near = cache.read('near', signal, 0);
-  const background = cache.read('background', signal, 20);
+  const lowPriority = cache.read('low-priority', signal, 20);
   await setImmediate();
-  const promoted = cache.read('background', signal, 5);
+  const promoted = cache.read('low-priority', signal, 5);
   const cancelled = new AbortController();
   const rejected = assert.rejects(cache.read('cancelled', cancelled.signal, -1), /cancelled/);
   cancelled.abort(new Error('cancelled'));
@@ -43,14 +43,14 @@ test('queued reads honor priority, promotion, concurrency and cancellation', asy
   assert.deepEqual(started, ['active', 'near']);
   pending.get('near')(2);
   await near;
-  await until(() => pending.has('background'));
-  assert.deepEqual(started, ['active', 'near', 'background']);
-  pending.get('background')(3);
-  assert.deepEqual(await Promise.all([background, promoted]), [3, 3]);
+  await until(() => pending.has('low-priority'));
+  assert.deepEqual(started, ['active', 'near', 'low-priority']);
+  pending.get('low-priority')(3);
+  assert.deepEqual(await Promise.all([lowPriority, promoted]), [3, 3]);
   await until(() => pending.has('far'));
   pending.get('far')(4);
   await far;
-  assert.deepEqual(started, ['active', 'near', 'background', 'far']);
+  assert.deepEqual(started, ['active', 'near', 'low-priority', 'far']);
 });
 
 test('shared cancellation preserves other subscribers and cached results', async () => {

@@ -120,6 +120,7 @@ test('plain Zarr prepares only a bounded region with explicit placement and fixe
     assert.ok(result.readiness.every((value) => value === 1));
     assert.deepEqual(result.horizontal.affine, [2, 0, 15, 0, -3, 15.5]);
     assert.deepEqual([...result.vertical.centers], [-25, -15, -5]);
+
     const sourceReads = data.reads.filter((path) => path.includes('/c/'));
 
     assert.ok(sourceReads.every((path) => path.startsWith('/values/c/1/0/')));
@@ -168,6 +169,7 @@ test('packing and missing rules run before float32 conversion and zero fill rema
 
 test('Zarr v2 column-major storage keeps the same XYZ output order', async () => {
   const data = fixture();
+
   data.files.delete('/zarr.json');
   data.files.set('/.zgroup', encode({ zarr_format: 2 }));
   data.files.set('/.zattrs', encode({}));
@@ -248,6 +250,7 @@ for (const sourceDescending of [false, true]) {
     test(`vertical interpolation handles source descending=${sourceDescending} and target descending=${targetDescending}`, async () => {
       const data = fixture();
       const heights = sourceDescending ? [20, 7, 0] : [0, 7, 20];
+
       data.add('values', ['z', 'y', 'x'], [3, 1, 2], [1, 1, 2], ([z, , x]) => heights[z] * 2 + x);
       data.add('height', ['z'], [3], [3], ([z]) => heights[z], { units: 'm', positive: 'up' });
 
@@ -269,6 +272,7 @@ for (const sourceDescending of [false, true]) {
           },
         });
         const expected = targetDescending ? [20, 15, 10, 5, 0] : [0, 5, 10, 15, 20];
+
         assert.deepEqual(
           [...result.values],
           expected.flatMap((height) => [height * 2, height * 2 + 1]),
@@ -313,6 +317,40 @@ test('GeoZarr uses parsed placement and preserves irregular descending depths wi
     chunks.dispose();
   }
 });
+
+for (const nodeRegistration of [false, true]) {
+  test(`affine selection preserves shear and ${nodeRegistration ? 'node' : 'pixel'} registration`, async () => {
+    const data = fixture();
+
+    data.add('values', ['z', 'y', 'x'], [2, 4, 6], [1, 2, 2], ([z, y, x]) => z * 100 + y * 10 + x, {
+      'proj:code': 'EPSG:3857',
+      'spatial:dimensions': ['y', 'x'],
+      'spatial:shape': [4, 6],
+      'spatial:transform': [2, 0.5, 100, 0.25, -3, 50],
+      ...(nodeRegistration && { 'spatial:registration': 'node' }),
+    });
+    data.add('z', ['z'], [2], [2], ([z]) => z * 10, { axis: 'Z', units: 'm' });
+
+    const field = await data.field();
+    const chunks = cache();
+
+    try {
+      const grid = await prepareFieldGrid(field, {
+        cache: chunks,
+        region: { start: [1, 1, 0], end: [6, 4, 2], step: [2, 2, 1] },
+      });
+
+      assert.deepEqual(grid.dimensions, [3, 2, 2]);
+      assert.deepEqual(
+        grid.horizontal.affine,
+        nodeRegistration ? [4, 1, 102.5, 0.5, -6, 47.25] : [4, 1, 103.75, 0.5, -6, 45.875],
+      );
+      assert.deepEqual([...grid.values], [11, 13, 15, 31, 33, 35, 111, 113, 115, 131, 133, 135]);
+    } finally {
+      chunks.dispose();
+    }
+  });
+}
 
 test('striding and adjacent regions keep their physical centers fixed', async () => {
   const data = fixture();
@@ -359,6 +397,7 @@ test('plain placement retains regular cell geometry for a single selected Z samp
 
     assert.deepEqual([...result.vertical.centers], [-15]);
     assert.deepEqual(result.vertical.regular, { origin: -20, spacing: 10, count: 1 });
+
     const sampled = await prepareFieldGrid(field, {
       cache: chunks,
       placement,
@@ -510,7 +549,9 @@ test('a direction override applies to both centers and matching stored boundary 
 
 test('regular vertical sampling preserves unread and missing states in progress snapshots', async (context) => {
   let tick = 0;
+
   context.mock.method(performance, 'now', () => (tick += 100));
+
   const data = fixture();
 
   data.add(
@@ -596,6 +637,7 @@ test('per-column physical heights use fixed time selections and retain coordinat
     });
 
     assert.deepEqual([...result.values], [100, NaN, 105, NaN, 110, NaN, 115, NaN, 120, NaN]);
+
     const native = await prepareFieldGrid(field, {
       cache: chunks,
       placement,
@@ -641,6 +683,7 @@ test('native interval boundaries are preserved and regular sampling leaves decla
     const native = await prepareFieldGrid(field, request);
 
     assert.deepEqual([...native.vertical.bounds], [-0, -2, -3, -5]);
+
     const result = await prepareFieldGrid(field, {
       ...request,
       vertical: { origin: -5, spacing: 1, count: 5 },
@@ -648,6 +691,7 @@ test('native interval boundaries are preserved and regular sampling leaves decla
 
     assert.deepEqual([...result.values], [20, 20, NaN, 10, 10]);
     assert.equal(result.verticalSampling, 'interval');
+
     const edges = await prepareFieldGrid(field, {
       ...request,
       vertical: { origin: -5.5, spacing: 1, count: 6 },
@@ -730,6 +774,7 @@ test('cancelling one preparation preserves another preparation sharing native re
   const request = { cache: chunks, region: { start: [0, 0, 0], end: [2, 1, 1] }, placement };
   const originalGet = data.store.get;
   let finish, transportSignal;
+
   data.store.get = async (path, options) => {
     if (path.includes('/c/')) {
       transportSignal = options.signal;
@@ -759,6 +804,7 @@ test('cancelling one preparation preserves another preparation sharing native re
     finish();
 
     assert.deepEqual([...(await kept).values], [1, 2]);
+
     const again = await prepareFieldGrid(field, request);
 
     assert.deepEqual([...again.values], [1, 2]);
@@ -779,12 +825,14 @@ for (const geo of [false, true]) {
           'spatial:transform': [2, 0, 10, 0, -3, 20],
         }
       : {};
+
     data.add('values', ['z', 'y', 'x'], [3, 1, 2], [1, 1, 2], ([z, , x]) => z * 2 + x, attrs);
     data.add('height', ['z'], [3], [3], ([z]) => z * 10, { units: 'm', positive: 'up' });
     context.mock.method(IcechunkStore, 'open', async () => ({
       ...data.store,
       listNodes: () => [],
     }));
+
     const store = await openZarrStore('https://fixture.test/data.icechunk');
     const node = await openZarrField(store, { field: 'values' });
 

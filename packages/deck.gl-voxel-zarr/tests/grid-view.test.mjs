@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-
-import { openZarrVolumeReader } from '../dist/index.js';
+import { openZarrGridReader, openZarrGridViewReader } from '../dist/index.js';
+import { readVolumeFrame } from './fixtures/read-volume.mjs';
 
 const storeUrl = 'https://zarr.invalid';
 
@@ -60,6 +60,43 @@ const layout = {
   spacing: [1, 2, -3],
 };
 
+test('validates requests before reusing a prepared grid', async (context) => {
+  const requests = serveStore(context, {
+    '/zarr.json': v3Array([1, 1, 1], [1, 1, 1]),
+    '/c/0/0/0': new Float32Array([7]),
+  });
+  const reader = await openZarrGridViewReader(storeUrl, {
+    field: '.',
+    layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
+  });
+
+  context.after(() => reader.dispose());
+
+  const view = {
+    signal: new AbortController().signal,
+    volumeToClip: [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, -1, -1, -1, 1],
+  };
+  const grid = await reader.readPrepared(0, view);
+  const requestCount = requests.length;
+
+  assert.equal(await reader.readPrepared(0, view), grid);
+
+  for (const priority of [NaN, Infinity, -Infinity]) {
+    await assert.rejects(reader.readPrepared(0, { ...view, priority }), /priority must be finite/);
+  }
+
+  for (const selection of [{ 0: undefined }, { 4: undefined }]) {
+    await assert.rejects(
+      reader.readPrepared(0, { ...view, selection }),
+      /non-spatial stored dimension/,
+    );
+  }
+
+  await assert.rejects(reader.readPrepared(-1), /outside the Zarr field/);
+  await assert.rejects(reader.gridReader.describe(1), /outside the Zarr field/);
+  assert.equal(requests.length, requestCount);
+});
+
 for (const version of [2, 3]) {
   test(`opens plain Zarr v${version} and reads only the requested frame in grid order`, async (context) => {
     const shape = [3, 2, 1, 2];
@@ -93,20 +130,21 @@ for (const version of [2, 3]) {
     );
 
     await assert.rejects(
-      openZarrVolumeReader(storeUrl, { field: 'grid' }),
+      openZarrGridViewReader(storeUrl, { field: 'grid' }),
       /requires an array path and a layout/,
     );
     await assert.rejects(
-      openZarrVolumeReader(storeUrl, { field: 'grid', layout, maxCells: 5 }),
+      openZarrGridViewReader(storeUrl, { field: 'grid', layout, maxCells: 5 }),
       /maxCells is 5/,
     );
 
-    const reader = await openZarrVolumeReader(storeUrl, { field: 'grid', layout });
-    await assert.rejects(reader.readFrame(2), /outside the Zarr field/);
+    const reader = await openZarrGridViewReader(storeUrl, { field: 'grid', layout });
+
+    await assert.rejects(readVolumeFrame(reader, 2), /outside the Zarr field/);
     assert.equal(reader.frameCount, 2);
     assert.ok(!requests.includes(chunkPath));
 
-    const frame = await reader.readFrame(1);
+    const frame = await readVolumeFrame(reader, 1);
 
     assert.deepEqual(frame, {
       values: new Float32Array([0, 2, 3, 21, 22, NaN]),
@@ -120,8 +158,9 @@ for (const version of [2, 3]) {
     );
 
     const controller = new AbortController();
+
     controller.abort(new Error('Frame cancelled'));
-    await assert.rejects(reader.readFrame(0, controller.signal), /Frame cancelled/);
+    await assert.rejects(readVolumeFrame(reader, 0, controller.signal), /Frame cancelled/);
   });
 }
 
@@ -152,21 +191,24 @@ test('detects GeoZarr projection inherited from a parent and applies the array a
   };
 
   await assert.rejects(
-    openZarrVolumeReader(storeUrl, { ...options, layout }),
+    openZarrGridViewReader(storeUrl, { ...options, layout }),
     /Remove the plain Zarr layout/,
   );
-  const reader = await openZarrVolumeReader(storeUrl, options);
+
+  const reader = await openZarrGridViewReader(storeUrl, options);
+
   assert.equal(reader.levelPath, '.');
   assert.equal(reader.frameCount, 1);
   assert.ok(!requests.includes('/temperature/c/0/0/0'));
 
-  const frame = await reader.readFrame(0);
+  const frame = await readVolumeFrame(reader, 0);
+
   assert.deepEqual(frame.dimensions, [2, 2, 2]);
   assert.ok(Math.abs(frame.origin[0] - ((180 - 1) * 512) / 360) < 1e-8);
   assert.ok(frame.spacing[2] < 0);
   assert.deepEqual([...frame.values].map(Math.round), [30, 40, 10, 20, 70, 80, 50, 60]);
 
-  const plain = await openZarrVolumeReader(`${storeUrl}/plain`, {
+  const plain = await openZarrGridViewReader(`${storeUrl}/plain`, {
     field: '.',
     layout: {
       axes: ['z', 'y', 'x'],
@@ -176,7 +218,7 @@ test('detects GeoZarr projection inherited from a parent and applies the array a
     },
   });
 
-  assert.deepEqual(await plain.readFrame(0), frame);
+  assert.deepEqual(await readVolumeFrame(plain, 0), frame);
 });
 
 test('selects a forecast run and ensemble member without downloading other chunks', async (context) => {
@@ -191,9 +233,12 @@ test('selects a forecast run and ensemble member without downloading other chunk
     layout: { axes: [null, null, 'time', 'z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
     fixedDimensionIndices: { 0: 1, 1: 2 },
   };
-  const reader = await openZarrVolumeReader(storeUrl, options);
+  const reader = await openZarrGridViewReader(storeUrl, options);
+
   assert.equal(reader.frameCount, 2);
-  const frame = await reader.readFrame(1);
+
+  const frame = await readVolumeFrame(reader, 1);
+
   assert.deepEqual(frame.dimensions, [2, 1, 1]);
   assert.deepEqual([...frame.values], [12, 13]);
   assert.deepEqual(
@@ -201,15 +246,15 @@ test('selects a forecast run and ensemble member without downloading other chunk
     ['/grid/c/1/2/1/0/0/0'],
   );
   await assert.rejects(
-    openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1 } }),
+    openZarrGridViewReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1 } }),
     /Select a valid index/,
   );
   await assert.rejects(
-    openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 2, 1: 0 } }),
+    openZarrGridViewReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 2, 1: 0 } }),
     /Select a valid index/,
   );
   await assert.rejects(
-    openZarrVolumeReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1, 1: 0, 2: 0 } }),
+    openZarrGridViewReader(storeUrl, { ...options, fixedDimensionIndices: { 0: 1, 1: 0, 2: 0 } }),
     /time axis/,
   );
 });
@@ -221,6 +266,7 @@ test('GeoZarr derives permuted spatial axes and selects an extra named dimension
     'spatial:transform': [1, 0, 0, 0, -1, 2],
     'spatial:shape': [2, 2],
   };
+
   serveStore(context, {
     '/grid/zarr.json': v3Array(
       [2, 2, 2, 2],
@@ -232,13 +278,15 @@ test('GeoZarr derives permuted spatial axes and selects an extra named dimension
     '/height/zarr.json': v3Array([2], [2], ['height'], { units: 'm' }),
     '/height/c/0': new Float32Array([5, 15]),
   });
-  const reader = await openZarrVolumeReader(storeUrl, {
+
+  const reader = await openZarrGridViewReader(storeUrl, {
     field: 'grid',
     verticalDimension: 'height',
     verticalCoordinates: 'height',
     fixedDimensionIndices: { 0: 1 },
   });
-  const frame = await reader.readFrame(0);
+  const frame = await readVolumeFrame(reader, 0);
+
   assert.deepEqual(frame.dimensions, [2, 2, 2]);
   assert.deepEqual([...frame.values].map(Math.round), [1, 5, 0, 4, 3, 7, 2, 6]);
 });
@@ -247,24 +295,28 @@ test('an opened synchronous store reads dense frames without HTTP or range capab
   context.mock.method(globalThis, 'fetch', () => {
     throw new Error('Unexpected HTTP request');
   });
+
   const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
   const store = new Map([
     ['/zarr.json', encode({ zarr_format: 3, node_type: 'group', attributes: {} })],
     ['/grid/zarr.json', encode(v3Array([1, 1, 2], [1, 1, 2]))],
     ['/grid/c/0/0/0', new Uint8Array(new Float32Array([0, 7]).buffer)],
   ]);
-  const reader = await openZarrVolumeReader(store, {
+  const reader = await openZarrGridViewReader(store, {
     field: 'grid',
     layout: { axes: ['z', 'y', 'x'], origin: [10, 20, 30], spacing: [2, -3, 5] },
   });
+
   try {
-    const frame = await reader.readFrame(0);
+    const frame = await readVolumeFrame(reader, 0);
+
     assert.deepEqual(frame.dimensions, [2, 1, 1]);
     assert.deepEqual(frame.origin, [10, 20, 30]);
     assert.deepEqual([...frame.values], [0, 7]);
   } finally {
     reader.dispose();
   }
+
   assert.ok(store.has('/grid/c/0/0/0'));
 });
 
@@ -272,9 +324,11 @@ test('direct nonconsolidated metadata reads start-index shards on an opened stor
   context.mock.method(globalThis, 'fetch', () => {
     throw new Error('Unexpected HTTP request');
   });
+
   const encode = (value) => new TextEncoder().encode(JSON.stringify(value));
   const array = v3Array([1, 1, 2], [1, 1, 2]);
   const bytes = { name: 'bytes', configuration: { endian: 'little' } };
+
   array.codecs = [
     {
       name: 'sharding_indexed',
@@ -286,11 +340,14 @@ test('direct nonconsolidated metadata reads start-index shards on an opened stor
       },
     },
   ];
+
   const shard = new Uint8Array(24);
   const index = new DataView(shard.buffer);
+
   index.setBigUint64(0, 16n, true);
   index.setBigUint64(8, 8n, true);
   shard.set(new Uint8Array(new Float32Array([3, 9]).buffer), 16);
+
   const metadata = new Map([
     ['/zarr.json', encode({ zarr_format: 3, node_type: 'group', attributes: {} })],
     ['/grid/zarr.json', encode(array)],
@@ -303,20 +360,104 @@ test('direct nonconsolidated metadata reads start-index shards on an opened stor
       options?.signal?.throwIfAborted();
       ranges.push(range);
       assert.ok('offset' in range, 'start-index reads must use absolute byte offsets');
+
       return shard.slice(range.offset, range.offset + range.length);
     },
   };
-  const reader = await openZarrVolumeReader(store, {
+  const reader = await openZarrGridViewReader(store, {
     field: 'grid',
     layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
   });
+
   try {
-    assert.deepEqual([...(await reader.readFrame(0)).values], [3, 9]);
+    assert.deepEqual([...(await readVolumeFrame(reader, 0)).values], [3, 9]);
   } finally {
     reader.dispose();
   }
+
   assert.deepEqual(ranges, [
     { offset: 0, length: 16 },
     { offset: 16, length: 8 },
   ]);
 });
+
+test('direct readers and views reject invalid source budgets before reading chunks', async (context) => {
+  const requests = serveStore(context, {
+    '/zarr.json': v3Array([1, 1, 1], [1, 1, 1]),
+    '/c/0/0/0': new Float32Array([7]),
+  });
+  const sourceOptions = {
+    field: '.',
+    layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
+  };
+
+  for (const open of [openZarrGridReader, openZarrGridViewReader]) {
+    for (const limits of [
+      { maxCells: 0 },
+      { maxCells: Number.NaN },
+      { maxBytes: -1 },
+      { maxBytes: 1.5 },
+      { maxCacheBytes: -1 },
+      { maxRequests: 0 },
+      { maxRequests: Infinity },
+    ]) {
+      await assert.rejects(
+        open(storeUrl, { ...sourceOptions, ...limits }),
+        /allocation limits|Cache bytes/,
+      );
+    }
+
+    const reader = await open(storeUrl, { ...sourceOptions, maxCacheBytes: 0, maxRequests: 1 });
+
+    reader.dispose();
+  }
+
+  assert.equal(requests.includes('/c/0/0/0'), false);
+});
+
+for (const { name, field, omitAttributes } of [
+  {
+    name: 'grid readers use shared discovery when field is omitted',
+    field: undefined,
+    omitAttributes: false,
+  },
+  {
+    name: 'grid readers open arrays with omitted attributes before reading scalar values',
+    field: 'temperature',
+    omitAttributes: true,
+  },
+]) {
+  test(name, async (context) => {
+    const metadata = v3Array([1, 1, 1], [1, 1, 1]);
+
+    if (omitAttributes) {
+      delete metadata.attributes;
+    }
+
+    const requests = serveStore(context, {
+      '/zarr.json': {
+        zarr_format: 3,
+        node_type: 'group',
+        attributes: {},
+        consolidated_metadata: {
+          kind: 'inline',
+          must_understand: false,
+          metadata: { temperature: metadata },
+        },
+      },
+      '/temperature/c/0/0/0': new Float32Array([8]),
+    });
+    const reader = await openZarrGridViewReader(storeUrl, {
+      ...(field !== undefined && { field }),
+      layout: { axes: ['z', 'y', 'x'], origin: [0, 0, 0], spacing: [1, 1, 1] },
+    });
+
+    try {
+      assert.deepEqual(reader.geometry.dimensions, [1, 1, 1]);
+      assert.deepEqual(requests, ['/zarr.json']);
+      assert.deepEqual([...(await readVolumeFrame(reader, 0)).values], [8]);
+    } finally {
+      reader.dispose();
+    }
+  });
+}
