@@ -16,6 +16,26 @@ export interface ValueMetadata {
   readonly validMax: number | undefined;
 }
 
+/** Checks CF markers and valid limits against a value before unpacking it. */
+export function isMissingValue(value: number, metadata: ValueMetadata): boolean {
+  return (
+    metadata.missingValues.includes(value) ||
+    (metadata.validMin !== undefined && value < metadata.validMin) ||
+    (metadata.validMax !== undefined && value > metadata.validMax)
+  );
+}
+
+/** Applies CF packing to a stored value. Missing or non-finite results become NaN. */
+export function decodeValue(value: number, metadata: ValueMetadata): number {
+  if (!Number.isFinite(value) || isMissingValue(value, metadata)) {
+    return Number.NaN;
+  }
+
+  const decoded = value * metadata.scaleFactor + metadata.addOffset;
+
+  return Number.isFinite(decoded) ? decoded : Number.NaN;
+}
+
 /**
  * Reads CF packing and missing-value rules without reading chunks.
  * Floating-point _FillValue markers also support Xarray's Base64 encoding.

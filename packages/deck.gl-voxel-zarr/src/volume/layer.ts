@@ -14,9 +14,9 @@ import {
   type ZarrFetch,
   type ZarrLoadOptions,
 } from '../deck/zarr-request.js';
+import { DEFAULT_MAX_CELLS } from '../limits.js';
 import type { ZarrStoreInput } from '../storage/types.js';
 import { FrameCache } from './frame-cache.js';
-import { DEFAULT_MAX_CELLS } from './limits.js';
 import { openZarrVolumeReader } from './open.js';
 import type {
   VolumeReader,

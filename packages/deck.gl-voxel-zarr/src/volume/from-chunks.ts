@@ -1,5 +1,5 @@
+import { DEFAULT_MAX_CELLS } from '../limits.js';
 import { createMercatorResampling } from '../projection/mercator-resampling.js';
-import { DEFAULT_MAX_CELLS } from './limits.js';
 import { VolumeViewReader } from './reader.js';
 import type { ChunkedVolumeReaderOptions, VolumeReader } from './types.js';
 

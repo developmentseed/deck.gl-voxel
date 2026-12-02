@@ -1,12 +1,12 @@
 import type { Vector3, VoxelGeometry } from 'deck.gl-voxel';
 import { withRangeCoalescing } from 'zarrita';
+import { DEFAULT_MAX_CELLS } from '../limits.js';
 import { createMercatorResampling } from '../projection/mercator-resampling.js';
 import { openZarrStore } from '../storage/open.js';
 import type { ZarrStoreInput } from '../storage/types.js';
 import { readRegularVerticalAxis } from '../zarr/coordinates.js';
 import { readFieldMetadata } from '../zarr/field-metadata.js';
 import { openZarrField } from '../zarr/fields.js';
-import { DEFAULT_MAX_CELLS } from './limits.js';
 import { VolumeViewReader } from './reader.js';
 import type { Axis, ZarrVolumeLayout, ZarrVolumeReader, ZarrVolumeReaderOptions } from './types.js';
 

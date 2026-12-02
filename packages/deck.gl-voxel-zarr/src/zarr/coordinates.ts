@@ -6,7 +6,7 @@ import {
   root,
   type Array as ZarrArray,
 } from 'zarrita';
-import { readValueMetadata } from './value-metadata.js';
+import { decodeValue, isMissingValue, readValueMetadata } from './value-metadata.js';
 
 /** Application roles assigned to stored dimensions. Null leaves a dimension for explicit selection. */
 export type Axis = 'x' | 'y' | 'z' | 'time' | null;
@@ -186,50 +186,94 @@ export async function readVerticalValues(
 ): Promise<Float64Array> {
   signal?.throwIfAborted();
   const { array, units } = coordinate;
+
   if (coordinate.role !== 'z' || array.shape.length !== 1 || !array.is('number') || !units) {
     throw new Error(
       'Expected a one-dimensional numeric vertical coordinate. Read per-column heights through bounded data preparation.',
     );
   }
-  const metersPerUnit = Object.hasOwn(METERS_PER_UNIT, units.trim())
-    ? METERS_PER_UNIT[units.trim()]
-    : undefined;
-  if (metersPerUnit === undefined) {
-    throw new Error(`Unsupported vertical units at ${array.path}.`);
-  }
+
+  const scale = getVerticalScale(coordinate);
   const metadata = readValueMetadata(array);
+
   const { data } = await get(array, null, signal ? { signal } : {});
   signal?.throwIfAborted();
-  const sign = coordinate.positive === 'down' ? -1 : 1;
+
   const values = Float64Array.from(data, (value) => {
-    if (
-      metadata.missingValues.includes(value) ||
-      (metadata.validMin !== undefined && value < metadata.validMin) ||
-      (metadata.validMax !== undefined && value > metadata.validMax)
-    ) {
+    if (isMissingValue(value, metadata)) {
       throw new Error(`Vertical coordinate ${array.path} contains missing values.`);
     }
-    return (value * metadata.scaleFactor + metadata.addOffset) * metersPerUnit * sign;
+
+    return decodeValue(value, metadata) * scale;
   });
+
   if (!values.length) {
     throw new Error(`Vertical coordinate ${array.path} has no values.`);
   }
-  const first = values[0];
-  const second = values[1];
-  const increasing = first !== undefined && second !== undefined && second > first;
-  if (
-    !values.every(
-      (value, index) =>
-        Number.isFinite(value) &&
-        (index === 0 ||
-          (increasing
-            ? value > (values[index - 1] ?? value)
-            : value < (values[index - 1] ?? value))),
-    )
-  ) {
+
+  if (!areVerticalCentersMonotonic(values)) {
     throw new Error(`Vertical coordinates at ${array.path} must be finite and strictly monotonic.`);
   }
+
   return values;
+}
+
+/**
+ * Checks that each column runs strictly in one physical direction.
+ * Values contain Z planes with columns changing fastest. Use one column for a shared axis.
+ * Per-column coordinates may skip missing positions without changing the order of finite centers.
+ */
+export function areVerticalCentersMonotonic(
+  values: Float64Array,
+  columns = 1,
+  allowMissing = false,
+): boolean {
+  if (columns < 1 || values.length % columns !== 0 || values.length === 0) {
+    return false;
+  }
+
+  for (let column = 0; column < columns; column++) {
+    let previous: number | undefined;
+    let direction = 0;
+
+    for (let index = column; index < values.length; index += columns) {
+      const value = values[index];
+
+      if (value === undefined || !Number.isFinite(value)) {
+        if (allowMissing) {
+          continue;
+        }
+
+        return false;
+      }
+
+      if (previous !== undefined) {
+        const change = Math.sign(value - previous);
+
+        if (change === 0 || (direction !== 0 && change !== direction)) {
+          return false;
+        }
+
+        direction = change;
+      }
+
+      previous = value;
+    }
+  }
+
+  return true;
+}
+
+/** Multiplier from decoded coordinate units to physical meters with positive values pointing up. */
+export function getVerticalScale(coordinate: CoordinateMetadata): number {
+  const units = coordinate.units?.trim();
+  const scale = units && Object.hasOwn(METERS_PER_UNIT, units) ? METERS_PER_UNIT[units] : undefined;
+
+  if (coordinate.role !== 'z' || scale === undefined) {
+    throw new Error(`Unsupported vertical units at ${coordinate.array.path}.`);
+  }
+
+  return scale * (coordinate.positive === 'down' ? -1 : 1);
 }
 
 /**

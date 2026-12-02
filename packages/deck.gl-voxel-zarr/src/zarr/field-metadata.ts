@@ -268,11 +268,14 @@ export async function readFieldMetadata(
   };
 }
 
-function readDimensionNames(array: ZarrArray<DataType>): readonly (string | null)[] {
+/** Reads native dimension names or the Zarr v2 attribute and checks rank and uniqueness. */
+export function readDimensionNames(array: ZarrArray<DataType>): readonly (string | null)[] {
   const names: unknown = array.dimensionNames ?? array.attrs?._ARRAY_DIMENSIONS;
+
   if (names === undefined) {
     return array.shape.map(() => null);
   }
+
   if (
     !Array.isArray(names) ||
     names.length !== array.shape.length ||
@@ -280,15 +283,20 @@ function readDimensionNames(array: ZarrArray<DataType>): readonly (string | null
   ) {
     throw new Error(`Dimension names at ${array.path} must match the array rank.`);
   }
+
   const seen = new Set<string>();
+
   return names.map((name: unknown) => {
     if (name === null) {
       return null;
     }
+
     if (typeof name !== 'string' || seen.has(name)) {
       throw new Error(`Dimension names at ${array.path} must be unique.`);
     }
+
     seen.add(name);
+
     return name;
   });
 }

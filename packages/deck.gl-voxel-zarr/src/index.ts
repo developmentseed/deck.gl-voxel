@@ -11,6 +11,17 @@ export type {
 } from './cells/types.js';
 export type { ZarrFetch, ZarrFetchContext, ZarrLoadOptions } from './deck/zarr-request.js';
 export type { VoxelDebugChunk, VoxelDebugState } from './diagnostics.js';
+export { prepareFieldGrid } from './grid/prepare.js';
+export {
+  type GridPlacement,
+  type GridRegion,
+  GridSampleStatus,
+  type GridVerticalAxis,
+  type GridVerticalCoordinates,
+  type PreparedGrid,
+  type PrepareGridOptions,
+} from './grid/types.js';
+export { DEFAULT_MAX_CELLS } from './limits.js';
 export { resampleGeographicVolumeToMercator } from './projection/mercator-resampling.js';
 export { openZarrStore } from './storage/open.js';
 export type {
@@ -25,7 +36,6 @@ export {
   createChunkedVolumeReader,
 } from './volume/from-chunks.js';
 export type { ZarrVolumeSourceOptions } from './volume/layer.js';
-export { DEFAULT_MAX_CELLS } from './volume/limits.js';
 export { openZarrVolumeReader } from './volume/open.js';
 export type {
   VolumeReader,
