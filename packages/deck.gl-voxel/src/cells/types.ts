@@ -5,11 +5,18 @@ import type { Vector3 } from '../types.js';
  * A native cell grid with optional coarser XY scalar values. Native XYZ indices use X-fastest order.
  * XY uses deck.gl common coordinates. Z and ground use physical meters, before height stretching.
  * The origin is the outside corner of the first cell. Spacing may be negative.
+ * verticalBounds replaces regular Z geometry when native intervals or column heights are supplied.
  */
 export interface CellGrid {
   readonly dimensions: Vector3;
   readonly origin: Vector3;
   readonly spacing: Vector3;
+  /**
+   * Physical meter endpoints when native cells have unequal heights or column-dependent positions.
+   * Axis stores two endpoints per Z index. Columns stores two per native X-fastest sample.
+   * Omit for regular origin and spacing. NaN endpoints leave a cell empty.
+   */
+  readonly verticalBounds?: { readonly layout: 'axis' | 'columns'; readonly values: Float64Array };
   /** Scalar values in X-fastest order, or the entries selected by valueIndices after compaction. */
   readonly values: Float32Array;
   /** Sorted flat indices into the full stored scalar grid, one for each compacted entry in values. */

@@ -3,7 +3,7 @@ import { Matrix4 } from '@math.gl/core';
 import type { Vector3 } from '../types.js';
 import { type CellRunBounds, writeClippedCellRunBounds } from './bounds.js';
 import { displayElevation, physicalElevation } from './elevation.js';
-import { cellValue } from './grid.js';
+import { cellValue, cellVerticalEdge } from './grid.js';
 import { CELL_RUN_OFFSETS, CELL_RUN_STRIDE } from './run-layout.js';
 import type { CellClipBounds, CellHit, CellMesh, CellPickingRay } from './types.js';
 
@@ -167,11 +167,10 @@ export function pickCellMesh(
     ) {
       continue;
     }
-    nearestRayParameter = rayParameter;
     const position: Vector3 = [
-      ray.origin[0] + nearestRayParameter * ray.direction[0],
-      ray.origin[1] + nearestRayParameter * ray.direction[1],
-      ray.origin[2] + nearestRayParameter * ray.direction[2],
+      ray.origin[0] + rayParameter * ray.direction[0],
+      ray.origin[1] + rayParameter * ray.direction[1],
+      ray.origin[2] + rayParameter * ray.direction[2],
     ];
     const physicalZ = physicalElevation(position[2] / scale, ground, exaggeration);
     const ix = Math.round(x / grid.spacing[0]),
@@ -186,12 +185,32 @@ export function pickCellMesh(
         physicalZ + Math.sign(ray.direction[2]) * (inside ? -inset : inset),
       ),
     );
-    const iz = Math.max(
+    let iz = Math.max(
       0,
       Math.min(grid.dimensions[2] - 1, Math.floor((insideZ - grid.origin[2]) / grid.spacing[2])),
     );
+
+    if (grid.verticalBounds) {
+      iz = -1;
+
+      for (let z = 0; z < grid.dimensions[2]; z++) {
+        const first = cellVerticalEdge(grid, ix, iy, z, false);
+        const last = cellVerticalEdge(grid, ix, iy, z, true);
+
+        if (insideZ >= Math.min(first, last) && insideZ < Math.max(first, last)) {
+          iz = z;
+          break;
+        }
+      }
+
+      if (iz === -1) {
+        continue;
+      }
+    }
+
+    nearestRayParameter = rayParameter;
     hit = {
-      rayParameter: nearestRayParameter,
+      rayParameter,
       value: cellValue(grid, ix, iy, iz),
       physicalZ,
       groundZ: ground,

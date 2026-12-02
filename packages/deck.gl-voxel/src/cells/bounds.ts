@@ -1,5 +1,6 @@
 import type { NormalizedClipBounds, Vector3, VoxelGeometry } from '../types.js';
 import { displayElevation } from './elevation.js';
+import { cellVerticalEdge } from './grid.js';
 import { CELL_RUN_OFFSETS, CELL_RUN_STRIDE } from './run-layout.js';
 import type { CellClipBounds, CellMesh } from './types.js';
 
@@ -131,8 +132,14 @@ export function getCellMeshBounds(
       physicalLow = Math.min(zStart, zEnd);
       physicalHigh = Math.max(zStart, zEnd);
     }
-    const keptLow = Math.max(physicalLow, Math.min(cut0, cut1)),
-      keptHigh = Math.min(physicalHigh, Math.max(cut0, cut1));
+    const x = Math.round((instances[i + CELL_RUN_OFFSETS.x] ?? 0) / grid.spacing[0]);
+    const y = Math.round((instances[i + CELL_RUN_OFFSETS.y] ?? 0) / grid.spacing[1]);
+    const nativeCut0 =
+      zRange && grid.verticalBounds ? cellVerticalEdge(grid, x, y, zRange[0], false) : cut0;
+    const nativeCut1 =
+      zRange && grid.verticalBounds ? cellVerticalEdge(grid, x, y, zRange[1] - 1, true) : cut1;
+    const keptLow = Math.max(physicalLow, Math.min(nativeCut0, nativeCut1));
+    const keptHigh = Math.min(physicalHigh, Math.max(nativeCut0, nativeCut1));
     if (keptLow >= keptHigh) {
       continue;
     }

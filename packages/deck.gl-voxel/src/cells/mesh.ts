@@ -1,4 +1,4 @@
-import { cellValue } from './grid.js';
+import { cellValue, cellVerticalEdge } from './grid.js';
 import { CELL_RUN_OFFSETS, CELL_RUN_STRIDE } from './run-layout.js';
 import type { CellGrid, CellMesh } from './types.js';
 
@@ -37,6 +37,9 @@ export async function prepareCellMesh(
     !grid.dimensions.every((n) => Number.isSafeInteger(n) && n > 0) ||
     grid.validity.length !==
       (grid.validityIsBitPacked ? Math.ceil((w * h * depth) / 8) : w * h * depth) ||
+    (grid.verticalBounds !== undefined &&
+      grid.verticalBounds.values.length !==
+        2 * (grid.verticalBounds.layout === 'axis' ? depth : w * h * depth)) ||
     grid.ground.length !== w * h ||
     grid.elevationScales.length !== h ||
     !grid.origin.every(Number.isFinite) ||
@@ -67,8 +70,8 @@ export async function prepareCellMesh(
     }
     block[used + CELL_RUN_OFFSETS.x] = x * grid.spacing[0];
     block[used + CELL_RUN_OFFSETS.y] = y * grid.spacing[1];
-    block[used + CELL_RUN_OFFSETS.zStart] = grid.origin[2] + start * grid.spacing[2];
-    block[used + CELL_RUN_OFFSETS.zEnd] = grid.origin[2] + end * grid.spacing[2];
+    block[used + CELL_RUN_OFFSETS.zStart] = start;
+    block[used + CELL_RUN_OFFSETS.zEnd] = end;
     block[used + CELL_RUN_OFFSETS.ground] = ground;
     block[used + CELL_RUN_OFFSETS.bin] = bin;
     block[used + CELL_RUN_OFFSETS.elevationScale] = grid.elevationScales[y] ?? 0;
@@ -84,11 +87,17 @@ export async function prepareCellMesh(
       if (!Number.isFinite(ground)) {
         continue;
       }
-      let previous = -1,
-        start = 0;
+      let previous = -1;
+      let runStart = Number.NaN;
+      let runEnd = Number.NaN;
+
       for (let z = 0; z <= depth; z++) {
+        const start = cellVerticalEdge(grid, x, y, z, false);
+        const end = cellVerticalEdge(grid, x, y, z, true);
         const value = cellValue(grid, x, y, z);
-        const bin = Number.isFinite(value)
+        const valid =
+          Number.isFinite(value) && Number.isFinite(start) && Number.isFinite(end) && start !== end;
+        const bin = valid
           ? Math.max(
               0,
               Math.min(
@@ -97,13 +106,18 @@ export async function prepareCellMesh(
               ),
             )
           : -1;
-        if (bin !== previous) {
+        const contiguous = start === runEnd;
+
+        if (bin !== previous || !contiguous) {
           if (previous >= 0) {
-            appendRun(x, y, start, z, ground, previous);
+            appendRun(x, y, runStart, runEnd, ground, previous);
           }
+
           previous = bin;
-          start = z;
+          runStart = start;
         }
+
+        runEnd = end;
       }
     }
     if (performance.now() > deadline) {
@@ -130,7 +144,8 @@ export async function prepareCellMesh(
       (retained.valueIndices?.byteLength ?? 0) +
       grid.validity.byteLength +
       grid.ground.byteLength +
-      grid.elevationScales.byteLength,
+      grid.elevationScales.byteLength +
+      (grid.verticalBounds?.values.byteLength ?? 0),
   };
 }
 

@@ -29,3 +29,23 @@ export function cellValue(grid: CellGrid, x: number, y: number, z: number): numb
   }
   return grid.values[valueIndex] ?? Number.NaN;
 }
+
+/** Reads one physical cell edge while keeping native interval and regular geometry in one place. */
+export function cellVerticalEdge(
+  grid: CellGrid,
+  x: number,
+  y: number,
+  z: number,
+  end: boolean,
+): number {
+  const bounds = grid.verticalBounds;
+
+  if (!bounds) {
+    return grid.origin[2] + (z + Number(end)) * grid.spacing[2];
+  }
+
+  const index =
+    bounds.layout === 'axis' ? z : x + grid.dimensions[0] * (y + grid.dimensions[1] * z);
+
+  return bounds.values[index * 2 + Number(end)] ?? Number.NaN;
+}
