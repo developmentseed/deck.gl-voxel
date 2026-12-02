@@ -1,121 +1,33 @@
 import type { Vector3, VoxelData, VoxelGeometry } from 'deck.gl-voxel';
 import type { Array as ZarrArray } from 'zarrita';
 import type { VoxelDebugState } from '../diagnostics.js';
+import type { GridReader } from '../grid/reader.js';
+import type { ZarrGridLayout, ZarrGridReaderOptions } from '../grid/source-options.js';
+import type { PreparedGrid } from '../grid/types.js';
+import type { GridViewReader } from '../grid/view-reader.js';
 import type { MercatorResamplingPlan } from '../projection/mercator-resampling.js';
-import type { ZarrStorageOptions } from '../storage/types.js';
 import type { Axis } from '../zarr/coordinates.js';
 
 export type { Axis } from '../zarr/coordinates.js';
 
-/** Describes how to place a plain Zarr array in 3D. */
-export interface ZarrVolumeLayout {
-  /**
-   * One label per dimension in the order used by the store. For example, an array shaped
-   * [hours, levels, rows, columns] uses ['time', 'z', 'y', 'x']. Include X, Y and Z once each.
-   * Use null for extra dimensions selected by a fixed index in {@link ZarrVolumeReaderOptions.fixedDimensionIndices}.
-   */
-  readonly axes: readonly Axis[];
+/** Placement for plain Zarr. Shared by the volume and cell renderers. */
+export type ZarrVolumeLayout = ZarrGridLayout;
 
-  /** The starting corner of the grid in XYZ order. This order stays fixed even if axes differ. */
-  readonly origin: Vector3;
-
-  /** Cell sizes in XYZ order. A negative size flips an axis. Use local units unless crs is set. */
-  readonly spacing: Vector3;
-
-  /**
-   * Set to EPSG:4326 for a north-up longitude and latitude grid. X and Y then use degrees.
-   * Z uses meters and increases upward. The reader puts the grid on a Web Mercator map.
-   * @default Local Cartesian coordinates
-   */
-  readonly crs?: 'EPSG:4326';
-}
-
-/** Selects a Zarr array or a GeoZarr field. */
-export interface ZarrVolumeReaderOptions {
-  /**
-   * Chooses the storage type when the input is a URL.
-   * For Icechunk this also chooses which repository snapshot to open.
-   * Leave this unset when passing a store that is already open.
-   */
-  readonly storage?: ZarrStorageOptions;
-
-  /**
-   * Path to the array or GeoZarr field inside the store. Use '.' for the root.
-   * Omit to select the only discovered field. Multiple fields require an explicit path.
-   */
-  readonly field?: string;
-
-  /**
-   * Grid geometry for plain Zarr. Supply it when GeoZarr metadata doesn't describe the grid.
-   */
-  readonly layout?: ZarrVolumeLayout;
-
-  /**
-   * Path to the resolution level inside the GeoZarr field. Each level is a copy of the
-   * same field with a different cell size, like the detail levels of a map tile pyramid.
-   * @default The coarsest declared level
-   */
-  readonly levelPath?: string;
-
-  /** Name of the GeoZarr vertical dimension. Required for GeoZarr. */
-  readonly verticalDimension?: string;
-
-  /** Path inside the store to regularly spaced vertical cell centers with declared length units. */
-  readonly verticalCoordinates?: string;
-
-  /**
-   * Overrides the coordinate's positive attribute.
-   * Without that attribute depth defaults to down and other length coordinates default to up.
-   */
-  readonly verticalPositive?: 'up' | 'down';
-
-  /**
-   * Maximum X × Y × Z cell count, checked before loading scalar values
-   * Camera reads still allocate a full-sized grid with NaN in unloaded cells
-   * The default is an application cap, not a Zarr or GPU limit
-   * At the default, each Float32 grid uses 8 MB and a projected read also uses 2 MB of readiness flags
-   * Progress and final results allocate new grids, and a previous completed grid may stay displayed
-   * Decoded chunks have their own cache budget, so this does not cap total memory use
-   * Raising this allows larger grids and increases their memory use
-   * @default 2000000
-   */
-  readonly maxCells?: number;
-
-  /**
-   * Fixed indices keyed by zero-based stored dimension number, for example `{ 0: 2 }`
-   * selects forecast run 2 on a leading null axis. Every null axis requires an index.
-   * Spatial and time axes cannot be selected here.
-   * @default {}
-   */
-  readonly fixedDimensionIndices?: Readonly<Record<number, number>>;
-
-  /** Intercepts every metadata, coordinate, chunk and shard-range request. Preserve the request's Range header and signal. */
-  readonly fetch?: (request: Request) => Promise<Response>;
-
-  /**
-   * Byte limit for cached decoded chunks
-   * Displayed grids and pending decoding are outside this limit
-   * @default 67108864
-   */
-  readonly maxCacheBytes?: number;
-
-  /**
-   * Maximum number of chunk reads running at once across this reader's views
-   * @default 6
-   */
-  readonly maxRequests?: number;
-
-  /** Cancels metadata and coordinate reads. Frame reads accept their own signal. */
-  readonly signal?: AbortSignal;
-}
+/** Field selection and preparation settings shared by both renderers. */
+export type ZarrVolumeReaderOptions = ZarrGridReaderOptions;
 
 /** Reads dense frames or camera views from an opened field, including custom derived data. */
 export interface VolumeReader {
+  /** Present for Zarr fields prepared through the shared source path. Custom dense readers may omit it. */
+  readonly gridReader?: GridReader;
+  /** Reads shared native samples for cells without first regularizing them as a volume. */
+  readPrepared?(frameIndex: number, options?: VolumeViewOptions): Promise<PreparedGrid>;
+
   /**
    * Grid bounds used to select chunks for the camera
    * Custom readers that only load whole frames can leave this out
    */
-  readonly geometry?: VoxelGeometry;
+  readonly geometry?: VoxelGeometry | undefined;
 
   /** Optional camera read that returns a grid with NaN outside the selected chunks */
   readView?(frameIndex: number, options: VolumeViewOptions): Promise<VoxelData>;
@@ -148,6 +60,11 @@ export interface VolumeReader {
  * Keep w until after visibility checks so boxes crossing behind the camera are handled correctly
  */
 export interface VolumeViewOptions {
+  /** Fixed non-spatial indices. Time is selected by frameIndex. */
+  readonly selection?: Readonly<Record<number, number>>;
+  /** Native grid progress for the cells renderer. Receives the same interpreted selection as volume. */
+  readonly onGridProgress?: ((grid: PreparedGrid) => void) | undefined;
+
   readonly volumeToClip: readonly number[];
   readonly signal: AbortSignal;
   readonly clipBounds?: readonly [number, number, number, number, number, number];
@@ -235,11 +152,8 @@ export interface VolumeReaderLimits {
   readonly maxRequests: number;
 }
 
-/** A volume reader opened from a Zarr array, including one described by GeoZarr conventions. */
-export interface ZarrVolumeReader extends VolumeReader {
-  /** Selected level path relative to the field, or '.' when the field is an array. */
-  readonly levelPath: string;
-}
+/** Existing volume API name for a view using shared Zarr preparation. */
+export type ZarrVolumeReader = GridViewReader;
 
 /** Source chunk selected for copying into a dense output grid. */
 export interface VolumeChunkSelection {

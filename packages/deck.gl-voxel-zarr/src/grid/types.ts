@@ -75,10 +75,24 @@ export interface PreparedGrid {
   readonly verticalSampling: 'native' | 'linear' | 'interval';
 }
 
+/** Source index bounds to load inside the prepared region. Omitted areas remain unread. */
+export interface GridReadRegion {
+  readonly start: Vector3;
+  readonly end: Vector3;
+  /** Added to the request priority for this region. Lower numbers start first. */
+  readonly priority?: number;
+}
+
 /** Bounded preparation shared by cells and volume. No renderer or display settings are accepted. */
 export interface PrepareGridOptions {
   readonly cache: SourceChunkCache;
   readonly region: GridRegion;
+  /**
+   * Source regions selected by a view. Omit to load every sample in region.
+   * Bounds must be inside region. Empty lists produce a fully unread grid.
+   * Coordinates still describe the complete prepared region so camera changes do not move it.
+   */
+  readonly readRegions?: readonly GridReadRegion[];
   /** Required for every time or unassigned dimension. Indices are checked before reading chunks. */
   readonly selection?: Readonly<Record<number, number>>;
   /** Required for plain Zarr. Stored physical Z coordinates take precedence over placement Z. */
@@ -103,6 +117,6 @@ export interface PrepareGridOptions {
   readonly signal?: AbortSignal;
   /** Forwarded to every source chunk read. Lower numbers start first. @default 0 */
   readonly priority?: number;
-  /** Publishes owned snapshots after source planes complete. Updates are throttled to 50 ms except the last plane. */
+  /** Publishes owned snapshots after source chunks complete. Updates are throttled to 50 ms except the last plane. */
   readonly onProgress?: (grid: PreparedGrid) => void;
 }

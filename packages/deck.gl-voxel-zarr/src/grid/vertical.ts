@@ -436,3 +436,56 @@ export function validateGridVerticalAxis(axis: GridVerticalAxis): void {
     throw new Error('Vertical cell edges and centers must remain distinct at float64 precision.');
   }
 }
+
+/**
+ * Finds regular cell geometry without changing native heights.
+ * Native intervals must have equal sizes and meet at their edges.
+ * A single center without bounds does not define a cell size.
+ */
+export function getRegularVerticalAxis(
+  vertical: GridVerticalCoordinates,
+): GridVerticalAxis | undefined {
+  if (vertical.regular) {
+    return vertical.regular;
+  }
+
+  if (vertical.layout !== 'axis') {
+    return undefined;
+  }
+
+  const count = vertical.centers.length;
+  const first = vertical.centers[0];
+  const second = vertical.centers[1];
+  const low = vertical.bounds?.[0];
+  const high = vertical.bounds?.[1];
+  const spacing =
+    low !== undefined && high !== undefined
+      ? high - low
+      : second !== undefined && first !== undefined
+        ? second - first
+        : Number.NaN;
+  const origin = low ?? (first === undefined ? Number.NaN : first - spacing / 2);
+  const tolerance = Math.abs(spacing) * 1e-5;
+
+  if (
+    !Number.isFinite(origin) ||
+    !Number.isFinite(spacing) ||
+    spacing === 0 ||
+    !vertical.centers.every(
+      (center, index) => Math.abs(center - origin - (index + 0.5) * spacing) <= tolerance,
+    )
+  ) {
+    return undefined;
+  }
+
+  if (
+    vertical.bounds &&
+    !vertical.bounds.every(
+      (edge, index) => Math.abs(edge - origin - Math.ceil(index / 2) * spacing) <= tolerance,
+    )
+  ) {
+    return undefined;
+  }
+
+  return { origin, spacing, count };
+}

@@ -2,15 +2,15 @@ import { CompositeLayer } from '@deck.gl/core';
 import { CellLoadingLayer, type CellLoadingLayerProps } from './cells/layer.js';
 import { equalFieldSelection, equalOptions } from './deck/prop-comparison.js';
 import { fetchZarrRequest, type ZarrLoadOptions } from './deck/zarr-request.js';
-import { VolumeLoadingLayer, type VolumeLoadingLayerProps } from './volume/layer.js';
+import { GridLoadingLayer, type GridLoadingLayerProps } from './grid/layer.js';
 
 export type { ZarrCellSourceInput, ZarrCellSourceOptions } from './cells/layer.js';
 export type { ZarrFetch, ZarrFetchContext, ZarrLoadOptions } from './deck/zarr-request.js';
 export type { ZarrVolumeSourceOptions } from './volume/layer.js';
 export type { VolumeReaderLimits } from './volume/types.js';
 
-/** Loads a dense field for ray marching or a sparse collection for stock cuboids. */
-export type ZarrVoxelLayerProps = VolumeLoadingLayerProps | CellLoadingLayerProps;
+/** Loads a shared field in either render mode or a configured terrain-aware cell collection. */
+export type ZarrVoxelLayerProps = GridLoadingLayerProps | CellLoadingLayerProps;
 
 /**
  * Loads Zarr data and draws it with the selected VoxelLayer backend.
@@ -42,15 +42,28 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     return this.props.loadOptions ?? {};
   }
 
-  override renderLayers(): CellLoadingLayer | VolumeLoadingLayer {
+  override renderLayers(): CellLoadingLayer | GridLoadingLayer {
     const props = this.props;
-    if (props.renderMode === 'cells') {
+    if (
+      props.renderMode === 'cells' &&
+      props.sourceOptions &&
+      ('fields' in props.sourceOptions || 'groundElevation' in props.sourceOptions)
+    ) {
       return new CellLoadingLayer({
         ...props,
         ...this.getSubLayerProps({ id: 'collection' }),
       });
     }
-    return new VolumeLoadingLayer({
+    if (
+      props.sourceOptions &&
+      ('fields' in props.sourceOptions || 'groundElevation' in props.sourceOptions)
+    ) {
+      throw new Error(
+        'Terrain-aware collections currently support cells only. Volume preparation for these collections is not implemented.',
+      );
+    }
+
+    return new GridLoadingLayer({
       ...props,
       ...this.getSubLayerProps({ id: 'frames' }),
     });
