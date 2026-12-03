@@ -52,7 +52,7 @@ function diagnostics(source) {
   }
 }
 
-test('the public constructor accepts complete discriminated renderer inputs', () => {
+test('the public constructor accepts valid renderer inputs and rejects mixed or incomplete inputs', () => {
   const source = `${imports}
 new VoxelLayer({ id: 'dense', volume });
 new VoxelLayer({ id: 'surface', renderMode: 'isosurface', volume, clipBounds: [0, 0, 0, 1, 1, 0.5] });
@@ -61,34 +61,22 @@ function inspect(props: VoxelLayerProps) {
   return props.renderMode === 'cells' ? props.mesh.count : props.volume.values.length;
 }
 inspect({ id: 'cells', renderMode: 'cells', mesh, palette });
+// @ts-expect-error A volume or cell mesh is required.
+new VoxelLayer({ id: 'missing-grid' });
+// @ts-expect-error Cells require a palette.
+new VoxelLayer({ id: 'missing-palette', renderMode: 'cells', mesh });
+// @ts-expect-error A cell mesh requires cells mode.
+new VoxelLayer({ id: 'missing-mode', mesh, palette });
+// @ts-expect-error Cells cannot also receive a volume.
+new VoxelLayer({ id: 'mixed', renderMode: 'cells', mesh, palette, volume });
+// @ts-expect-error Cells require physical clipping bounds.
+new VoxelLayer({ id: 'normalized-cells', renderMode: 'cells', mesh, palette, clipBounds: [0, 0, 0, 1, 1, 1] });
+// @ts-expect-error Volumes require normalized clipping bounds.
+new VoxelLayer({ id: 'physical-dense', volume, physicalClipBounds: [0, 0, 0, 1, 1, 1] });
+// @ts-expect-error Only the declared rendering modes are supported.
+new VoxelLayer({ id: 'unknown-mode', renderMode: 'other', volume });
 `;
   const result = diagnostics(source);
-  assert.equal(result.status, 0, result.output);
-});
 
-test('the public constructor rejects incomplete inputs and mixed clipping units', () => {
-  const calls = [
-    "new VoxelLayer({ id: 'missing-grid' })",
-    "new VoxelLayer({ id: 'missing-palette', renderMode: 'cells', mesh })",
-    "new VoxelLayer({ id: 'missing-mode', mesh, palette })",
-    "new VoxelLayer({ id: 'mixed', renderMode: 'cells', mesh, palette, volume })",
-    "new VoxelLayer({ id: 'normalized-cells', renderMode: 'cells', mesh, palette, clipBounds: [0, 0, 0, 1, 1, 1] as const })",
-    "new VoxelLayer({ id: 'physical-dense', volume, physicalClipBounds: [0, 0, 0, 1, 1, 1] as const })",
-    "new VoxelLayer({ id: 'unknown-mode', renderMode: 'other', volume })",
-  ];
-  const source =
-    imports + calls.map((call, index) => `export const invalid${index} = ${call};`).join('\n');
-  const result = diagnostics(source);
-  assert.notEqual(result.status, 0, result.output);
-  const firstInvalidLine = imports.split('\n').length;
-  const rejected = new Set(
-    [...result.output.matchAll(/consumer\.mts\((\d+),/g)].map(
-      (match) => Number(match[1]) - firstInvalidLine,
-    ),
-  );
-  assert.deepEqual(
-    [...rejected].sort((a, b) => a - b),
-    calls.map((_, index) => index),
-    result.output,
-  );
+  assert.equal(result.status, 0, result.output);
 });
