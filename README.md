@@ -5,7 +5,7 @@ Render volumetric Zarr data directly in the browser with deck.gl and WebGPU and 
 
 ```sh
 pnpm install
-pnpm dev:maplibre
+pnpm dev:weather-explorer
 ```
 
 Open the [local example](http://127.0.0.1:5175/).

@@ -4,8 +4,10 @@ import { clearCanvas } from './canvas.js';
 import { CHUNK_COLORS } from './chunk-drawing.js';
 
 type Point = readonly [number, number, number];
+
 /** Shared entry and exit colors for the diagram and its key. */
 export const CAMERA_COLORS = { entry: '#2563eb', exit: '#d97706' };
+
 const CAMERA_COLOR = CAMERA_COLORS.entry;
 const BOX_FACES = [
   [0, 4, 6, 2],
@@ -28,29 +30,39 @@ export function drawCameraOverview(
   const width = canvas.clientWidth,
     height = canvas.clientHeight;
   const context = clearCanvas(canvas, width, height);
+
   if (!context) {
     return;
   }
+
   if (!state || !volumeToClip || !volumeToCommon) {
     return;
   }
+
   const geometry = getCameraOverviewGeometry(volumeToClip, volumeToCommon);
+
   if (!geometry) {
     return;
   }
+
   const raw = (point: Point): [number, number] => projectOverviewPoint(point, mode);
   const points = [...geometry.volume, geometry.origin].map(raw);
   const minX = Math.min(...points.map((p) => p[0])),
     maxX = Math.max(...points.map((p) => p[0]));
   const minY = Math.min(...points.map((p) => p[1])),
     maxY = Math.max(...points.map((p) => p[1]));
-  const padding = 30;
+  // Leave room for labels without using nearly all the height of a compact preview.
+  const padding = Math.min(30, height / 3);
+  // A nearly flat scene must not be enlarged without limit when fitting an axis.
+  // Overview geometry is scaled so the longest volume side has a length of 1.
+  const minSceneExtent = 0.1;
   const scale = Math.min(
-    (width - padding * 2) / Math.max(0.1, maxX - minX),
-    (height - padding * 2) / Math.max(0.1, maxY - minY),
+    (width - padding * 2) / Math.max(minSceneExtent, maxX - minX),
+    (height - padding * 2) / Math.max(minSceneExtent, maxY - minY),
   );
   const project = (point: Point): [number, number] => {
     const [x, y] = raw(point);
+
     return [
       width / 2 + (x - (minX + maxX) / 2) * scale,
       height / 2 + (y - (minY + maxY) / 2) * scale,
@@ -64,6 +76,7 @@ export function drawCameraOverview(
     if (vertices.length < 3) {
       return;
     }
+
     context.beginPath();
     vertices.forEach((point, index) => {
       if (index === 0) {
@@ -75,6 +88,7 @@ export function drawCameraOverview(
     context.closePath();
     context.fillStyle = fill;
     context.fill();
+
     if (stroke) {
       context.strokeStyle = stroke;
       context.stroke();
@@ -85,10 +99,12 @@ export function drawCameraOverview(
     for (const [a, b] of BOX_EDGES) {
       const first = corners[a],
         last = corners[b];
+
       if (first && last) {
         line(first, last);
       }
     }
+
     context.strokeStyle = color;
     context.stroke();
   };
@@ -97,16 +113,23 @@ export function drawCameraOverview(
   const ground = [0, 4, 6, 2]
     .map((index) => geometry.volume[index + bottom])
     .filter((p) => p !== undefined);
+
   context.lineWidth = 1;
   polygon(ground, '#f5f5f5', '#d4d4d4');
+
   for (const chunk of state.chunks) {
     if (chunk.empty) {
       continue;
     }
+
+    // The top view shows the middle horizontal slice rather than stacking all
+    // depths on top of each other and making every chunk look opaque.
     if (mode === '2d' && (chunk.min[2] > 0.5 || chunk.max[2] <= 0.5)) {
       continue;
     }
+
     const corners: Point[] = [];
+
     for (const x of [chunk.min[0], chunk.max[0]]) {
       for (const y of [chunk.min[1], chunk.max[1]]) {
         for (const z of [chunk.min[2], chunk.max[2]]) {
@@ -114,8 +137,11 @@ export function drawCameraOverview(
         }
       }
     }
+
     const color = CHUNK_COLORS[chunk.status];
     const projectedCorners = corners.map(project);
+
+    // Keep the selected chunk clear while fading the others into the background.
     context.globalAlpha =
       chunk.id === selected
         ? 0.22
@@ -126,6 +152,7 @@ export function drawCameraOverview(
             : mode === '2d'
               ? 0.18
               : 0.1;
+
     for (const indices of BOX_FACES) {
       const face = indices.map((index) => corners[index]).filter((point) => point !== undefined);
       const projected = indices
@@ -133,18 +160,22 @@ export function drawCameraOverview(
         .filter((point) => point !== undefined);
       const area = projected.reduce((sum, point, index) => {
         const next = projected[(index + 1) % projected.length];
+
         return next ? sum + point[0] * next[1] - next[0] * point[1] : sum;
       }, 0);
+
       // Fill one side of the box only, so front/back faces do not double its opacity.
       if (area > 0) {
         polygon(face, color);
       }
     }
+
     context.globalAlpha =
       chunk.id === selected ? 0.9 : selected ? 0.1 : chunk.selected ? 0.38 : 0.12;
     context.lineWidth = selected === chunk.id ? 2 : 0.7;
     box(corners, color);
   }
+
   context.globalAlpha = 1;
   context.lineWidth = 1;
   box(geometry.volume, '#737373');
@@ -192,10 +223,12 @@ export function drawCameraOverview(
   const [cx, cy] = project(camera),
     [tx, ty] = project(target);
   const angle = Math.atan2(ty - cy, tx - cx);
+
   context.save();
   context.translate(cx, cy);
   context.rotate(angle);
   context.beginPath();
+
   if (Math.hypot(tx - cx, ty - cy) < 1) {
     context.arc(0, 0, 4, 0, Math.PI * 2);
   } else {
@@ -205,6 +238,7 @@ export function drawCameraOverview(
     context.lineTo(-5, 5);
     context.closePath();
   }
+
   context.fillStyle = CAMERA_COLOR;
   context.fill();
   context.restore();
@@ -212,14 +246,31 @@ export function drawCameraOverview(
   context.fillStyle = CAMERA_COLOR;
   context.textAlign = 'center';
   context.fillText(geometry.eye ? 'Camera' : 'View plane', cx, cy - 12);
-  context.fillStyle = '#737373';
-  context.textAlign = 'left';
+
+  // The inset keeps a fixed viewpoint while the camera moves inside it. Project
+  // north through that same viewpoint so the marker agrees with the diagram.
   const [nx, ny] = raw([0, 1, 0]);
-  const nLength = Math.hypot(nx, ny);
+  const northLength = Math.hypot(nx, ny);
+  const northX = nx / northLength;
+  const northY = ny / northLength;
+
+  // Leave room for the label in every direction. In 3D north points down and
+  // left so placing the marker too close to the corner cuts off the label.
+  const markerInset = 32;
+  const markerLength = 15;
+  const labelDistance = 25;
+  const markerX = markerInset;
+  const markerY = height - markerInset;
+
   context.beginPath();
-  context.moveTo(20, height - 20);
-  context.lineTo(20 + (nx / nLength) * 15, height - 20 + (ny / nLength) * 15);
+  context.moveTo(markerX, markerY);
+  context.lineTo(markerX + northX * markerLength, markerY + northY * markerLength);
   context.strokeStyle = '#737373';
   context.stroke();
-  context.fillText('N', 16 + (nx / nLength) * 25, height - 16 + (ny / nLength) * 25);
+  context.save();
+  context.fillStyle = '#737373';
+  context.textAlign = 'center';
+  context.textBaseline = 'middle';
+  context.fillText('N', markerX + northX * labelDistance, markerY + northY * labelDistance);
+  context.restore();
 }

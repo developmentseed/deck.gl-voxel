@@ -1,0 +1,137 @@
+@import '@deck.gl-voxel/example-ui/styles.css';
+
+@source "./";
+
+@theme inline {
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+}
+
+/* Aqua stays in the glass and hover surfaces. Controls use ink for contrast. */
+:root {
+  --radius: 0.625rem;
+  --background: #f7f9f8;
+  --foreground: #253033;
+  --card: color-mix(in oklab, #85ced1 8%, var(--background));
+  --card-foreground: var(--foreground);
+  --popover: var(--background);
+  --popover-foreground: var(--foreground);
+  --primary: #253033;
+  --primary-foreground: #ffffff;
+  --secondary: color-mix(in oklab, var(--foreground) 5%, var(--background));
+  --secondary-foreground: var(--foreground);
+  --muted: color-mix(in oklab, var(--foreground) 8%, var(--background));
+  --muted-foreground: #586565;
+  --accent: color-mix(in oklab, #85ced1 18%, var(--background));
+  --accent-foreground: var(--foreground);
+  --destructive: #ad2831;
+  --border: color-mix(in oklab, var(--foreground) 10%, var(--background));
+  --input: color-mix(in oklab, var(--foreground) 18%, var(--background));
+  --ring: color-mix(in oklab, var(--foreground) 75%, #85ced1);
+}
+
+body {
+  margin: 0;
+  color-scheme: light;
+}
+
+#map,
+#volume {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#volume {
+  touch-action: none;
+}
+
+.slice-faces {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.slice-outline {
+  fill: none;
+  stroke: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.slice-face {
+  fill: color-mix(in oklab, var(--foreground) 3%, transparent);
+  stroke: color-mix(in oklab, var(--foreground) 55%, transparent);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.slice-face:focus {
+  outline: none;
+}
+
+.slice-face.is-active,
+.slice-face:focus-visible {
+  fill: color-mix(in oklab, var(--foreground) 6%, transparent);
+  stroke: var(--foreground);
+  stroke-width: 1;
+}
+
+.slice-face:focus-visible {
+  stroke-width: 2;
+  stroke-dasharray: 6 3;
+}
+
+.slice-faces.is-dragging .slice-face.is-active {
+  fill: color-mix(in oklab, var(--foreground) 4%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: none;
+}
+
+.slice-faces.is-dragging,
+.slice-faces.is-dragging .slice-face.is-active,
+.slice-face:active {
+  cursor: grabbing;
+}
+
+.slice-hint {
+  position: fixed;
+  bottom: 1rem;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  max-width: calc(100vw - 2rem);
+  width: 36rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  background: var(--card);
+  font-size: 0.75rem;
+}
+
+.slice-hint > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.slice-hint > button {
+  flex-shrink: 0;
+}
