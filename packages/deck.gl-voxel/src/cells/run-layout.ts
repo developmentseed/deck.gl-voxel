@@ -1,4 +1,14 @@
-/** Float32 slots per merged cell run, including the reserved final slot. */
+/**
+ * Visibility uses one JavaScript bit per display bin. Bitwise operations have
+ * 32 bits so this representation supports at most 32 independently visible bins.
+ */
+export const MAX_CELL_BINS = 32;
+
+/**
+ * Eight float32 slots per merged vertical run in the order below. The last slot
+ * is reserved so a run keeps the same layout when passed to rendering and picking.
+ * Changing this order also requires updating every reader of the run arrays.
+ */
 export const CELL_RUN_STRIDE = 8;
 
 /** Offsets inside each run in CellMesh.instances. Z and ground are physical meters. */

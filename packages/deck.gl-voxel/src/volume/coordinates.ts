@@ -1,6 +1,6 @@
 import type { LayerProps, Viewport } from '@deck.gl/core';
 import { Matrix4 } from '@math.gl/core';
-import type { Vector3, VoxelGeometry } from '../types.js';
+import type { NormalizedClipBounds, Vector3, VoxelGeometry } from '../types.js';
 import { VOLUME_DEFAULTS } from './defaults.js';
 import type { VoxelData } from './types.js';
 
@@ -74,4 +74,40 @@ export function getVoxelVolumeToCommon(
   matrix.translate(props.volume.origin ?? [0, 0, 0]).scale(getExtent(props.volume));
 
   return matrix;
+}
+
+/**
+ * Maps full-grid slice fractions onto a smaller horizontal rendering region.
+ * Both grids must cover the same physical Z interval. Their map height scales may differ.
+ * Coordinates use the same space before display transforms. Both geometries
+ * must have finite origins and nonzero spacing. Prepared renderer grids already
+ * satisfy that contract. Fractions outside the cropped XY region clamp to its edges.
+ */
+export function getVolumeRegionClipBounds(
+  bounds: NormalizedClipBounds,
+  full: VoxelGeometry,
+  region: VoxelGeometry,
+): NormalizedClipBounds {
+  const result: [number, number, number, number, number, number] = [...bounds];
+
+  // Resolve each full-grid fraction to an absolute XY coordinate and then to
+  // the cropped grid's fraction. Leave Z unchanged because both grids represent
+  // the same physical Z interval even when their map height scales differ.
+  for (const axis of [0, 1] as const) {
+    const origin = region.origin?.[axis] ?? 0;
+    const span = (region.spacing?.[axis] ?? 1) * region.dimensions[axis];
+    const fullOrigin = full.origin?.[axis] ?? 0;
+    const fullSpan = (full.spacing?.[axis] ?? 1) * full.dimensions[axis];
+
+    for (const side of [0, 1] as const) {
+      const index = axis + side * 3;
+
+      result[index] = Math.max(
+        0,
+        Math.min(1, (fullOrigin + (bounds[index] ?? side) * fullSpan - origin) / span),
+      );
+    }
+  }
+
+  return result;
 }
