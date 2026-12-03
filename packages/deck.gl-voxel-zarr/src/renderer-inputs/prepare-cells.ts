@@ -1,29 +1,56 @@
 import { type CellMesh, prepareCellMesh } from 'deck.gl-voxel';
 import { GridSampleStatus, type PreparedGrid } from '../grid-preparation/grid-types.js';
-import { getGridEdges, getGridElevationScale, projectGridPoint } from './map-coordinates.js';
+import { getAxisCellBounds } from '../grid-preparation/vertical-coordinates.js';
+import {
+  extendToSourceBounds,
+  type GridBounds,
+  getGridEdges,
+  getGridElevationScale,
+  projectGridPoint,
+} from './map-coordinates.js';
 
-/** Budget per sample for mesh blocks and their final copy plus bounds and value lookups. */
+/**
+ * Estimated bytes per input sample before boxes with the same color can be merged.
+ * A run stores eight float32 fields and can exist in both a staging block and
+ * the final array. Each sample also needs its two height edges and value and
+ * loaded/missing flag. Reserve space for ground height and map scale and source
+ * index too. This estimates the arrays created here rather than all browser memory.
+ */
 const MAX_CELL_BYTES =
   2 * 8 * Float32Array.BYTES_PER_ELEMENT +
   2 * Float64Array.BYTES_PER_ELEMENT +
   Float32Array.BYTES_PER_ELEMENT +
   Uint8Array.BYTES_PER_ELEMENT +
   3 * Float32Array.BYTES_PER_ELEMENT;
+
+/**
+ * Geographic cells need one mesh per latitude row because Mercator row sizes
+ * differ. Cap the resulting mesh count at 4096 to avoid creating thousands more
+ * renderer sublayers. This is an application limit rather than a Zarr limit.
+ */
 const MAX_GEOGRAPHIC_ROWS = 4096;
+
+/** Application budget of 256 MiB for the estimated cell preparation arrays above. */
 const MAX_MESH_BYTES = 256 * 1024 * 1024;
+
+// Yield between row meshes after roughly 8 ms of work to leave time for input
+// and drawing. This is a scheduling target rather than a guarantee for a single row.
+const PREPARATION_YIELD_INTERVAL_MS = 8;
 
 /**
  * Builds cell meshes from shared samples and keeps stored physical cell bounds.
- * Geographic rows use separate meshes so their footprints follow Web Mercator.
+ * Geographic rows use separate meshes because row heights on the map change with latitude.
  * Point heights use edges halfway between centers. A missing neighboring height leaves a gap.
  * A single height needs explicit bounds or regular placement to define cell thickness.
  * Returned meshes own their arrays. VoxelLayer applies display exaggeration and clipping.
+ * @param sourceBounds - Full source XY extent. Nearby outer cells extend to these edges.
  */
 export async function prepareGridCells(
   grid: PreparedGrid,
   binCount: number,
   valueRange: readonly [number, number],
   signal?: AbortSignal,
+  sourceBounds?: GridBounds,
 ): Promise<CellMesh[]> {
   const [width, height, depth] = grid.dimensions;
 
@@ -37,6 +64,18 @@ export async function prepareGridCells(
   }
 
   const edges = getGridEdges(grid);
+  const farX = edges.x + width * edges.dx;
+  const farY = edges.y + height * edges.dy;
+  const coverage = extendToSourceBounds(
+    [
+      Math.min(edges.x, farX),
+      Math.min(edges.y, farY),
+      Math.max(edges.x, farX),
+      Math.max(edges.y, farY),
+    ],
+    sourceBounds,
+    [edges.dx, edges.dy],
+  );
 
   if (edges.crs === 'EPSG:4326' && height > MAX_GEOGRAPHIC_ROWS) {
     throw new Error(
@@ -47,7 +86,7 @@ export async function prepareGridCells(
   const rowsPerMesh = edges.crs === 'EPSG:4326' ? 1 : height;
   const meshes: CellMesh[] = [];
   const planeSize = width * height;
-  let deadline = performance.now() + 8;
+  let deadline = performance.now() + PREPARATION_YIELD_INTERVAL_MS;
 
   for (let firstRow = 0; firstRow < height; firstRow += rowsPerMesh) {
     signal?.throwIfAborted();
@@ -57,6 +96,20 @@ export async function prepareGridCells(
     const last = projectGridPoint(
       edges.x + width * edges.dx,
       rowY + rowsPerMesh * edges.dy,
+      edges.crs,
+    );
+    const outerFirst = projectGridPoint(
+      edges.dx > 0 ? coverage[0] : coverage[2],
+      firstRow === 0 ? (edges.dy > 0 ? coverage[1] : coverage[3]) : rowY,
+      edges.crs,
+    );
+    const outerLast = projectGridPoint(
+      edges.dx > 0 ? coverage[2] : coverage[0],
+      firstRow + rowsPerMesh === height
+        ? edges.dy > 0
+          ? coverage[3]
+          : coverage[1]
+        : rowY + rowsPerMesh * edges.dy,
       edges.crs,
     );
     const values = new Float32Array(width * rowsPerMesh * depth).fill(Number.NaN);
@@ -91,11 +144,19 @@ export async function prepareGridCells(
       }
     }
 
+    // Heights below are absolute physical meter bounds. Ground stays at zero
+    // because this source path has no separate terrain surface to exaggerate about.
+    // Cell rendering applies the requested display exaggeration after preparation.
     const mesh = await prepareCellMesh(
       {
         dimensions: [width, rowsPerMesh, depth],
         origin: [first[0], first[1], 0],
+        // Explicit verticalBounds replaces regular Z geometry. The unit Z step
+        // only satisfies the regular-grid shape and does not stand for one meter per layer.
         spacing: [(last[0] - first[0]) / width, (last[1] - first[1]) / rowsPerMesh, 1],
+        ...(sourceBounds && {
+          horizontalBounds: [outerFirst[0], outerFirst[1], outerLast[0], outerLast[1]] as const,
+        }),
         verticalBounds: { layout: 'columns', values: bounds },
         values,
         valueDimensions: [width, rowsPerMesh, depth],
@@ -116,14 +177,18 @@ export async function prepareGridCells(
     // Small row meshes can finish without yielding. Pause here to keep the UI responsive.
     if (performance.now() >= deadline) {
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      deadline = performance.now() + 8;
+      deadline = performance.now() + PREPARATION_YIELD_INTERVAL_MS;
     }
   }
 
   return meshes;
 }
 
-/** Finds cell edges without filling gaps left by missing heights. */
+/**
+ * Uses stored intervals when available or midpoints between neighboring height
+ * centers. Outer cells extend by half the nearest spacing. Missing neighbors
+ * leave a gap rather than inventing a thickness across unknown heights.
+ */
 function getCellInterval(
   grid: PreparedGrid,
   index: number,
@@ -132,21 +197,14 @@ function getCellInterval(
 ): readonly [number, number] | undefined {
   const vertical = grid.vertical;
 
-  if (vertical.bounds) {
-    const first = vertical.bounds[z * 2];
-    const last = vertical.bounds[z * 2 + 1];
+  if (vertical.layout === 'axis') {
+    const bounds = getAxisCellBounds(vertical, z);
 
-    return first !== undefined && last !== undefined ? [first, last] : undefined;
+    return bounds.every(Number.isFinite) ? bounds : undefined;
   }
 
-  if (vertical.regular) {
-    const { origin, spacing } = vertical.regular;
-
-    return [origin + z * spacing, origin + (z + 1) * spacing];
-  }
-
-  const offset = vertical.layout === 'axis' ? z : index;
-  const stride = vertical.layout === 'axis' ? 1 : planeSize;
+  const offset = index;
+  const stride = planeSize;
   const center = vertical.centers[offset];
   const previous = vertical.centers[offset - stride];
   const next = vertical.centers[offset + stride];
