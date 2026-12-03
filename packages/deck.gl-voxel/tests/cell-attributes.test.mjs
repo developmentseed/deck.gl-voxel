@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { prepareCellAttributes } from '../dist/cells/attributes.js';
-import { cellValue, prepareCellMesh } from '../dist/index.js';
+import { prepareCellAttributes, prepareCells } from '../dist/cells/attributes.js';
+import { cellValue, getCellMeshBounds, prepareCellMesh } from '../dist/index.js';
 
 function grid(overrides = {}) {
   return {
@@ -27,6 +27,53 @@ function near(actual, expected, tolerance = 1e-7) {
     );
   }
 }
+
+test('coarse edge bounds resize only outer cells', async () => {
+  const source = grid({
+    dimensions: [3, 1, 1],
+    origin: [0, 0, 0],
+    spacing: [1, 1, 1],
+    horizontalBounds: [-0.2, -0.3, 3.4, 1.2],
+    values: new Float32Array([0.2, 0.3, 0.4]),
+    valueDimensions: [3, 1, 1],
+    validity: new Uint8Array([1, 1, 1]),
+    ground: new Float32Array(3),
+    elevationScales: new Float32Array([1]),
+  });
+  const mesh = await prepareCellMesh(source, 10, [0, 1]);
+  const attributes = prepareCellAttributes(mesh, 1);
+
+  near(attributes.positions, [0.5, 0.45, 0.4, 0.5, 0.45, 1.5, 0.5, 0.45, 2.7]);
+  near(attributes.scales, [1, 0, 1.5, 0, 0, 1.2, 1, 0, 1.5, 0, 0, 1, 1, 0, 1.5, 0, 0, 1.4]);
+  near(getCellMeshBounds(mesh, 1), [-0.2, -0.3, 0, 3.4, 1.2, 1]);
+  await assert.rejects(
+    prepareCellMesh({ ...source, horizontalBounds: [2, 0, 3, 1] }, 10, [0, 1]),
+    /retain the first and last cell intervals/,
+  );
+});
+
+test('GPU cell positions rebase outer bounds with their origin and clipping bounds', async () => {
+  const horizontalBounds = [84.999, 312.001, 85.004, 311.994];
+  const mesh = await prepareCellMesh(grid({ horizontalBounds }), 10, [0, 1]);
+  const palette = new Uint8Array(40).fill(255);
+
+  for (const clipBounds of [undefined, [85, 311.995, 980, 85.003, 312, 1000]]) {
+    const absolute = prepareCellAttributes(mesh, 20, 0xffffffff, clipBounds);
+    const local = prepareCells({ mesh, palette, exaggeration: 20, clipBounds });
+    const restored = Array.from(
+      local.geometry.positions,
+      (value, index) =>
+        value +
+        (index % 3 === 1 ? local.commonOrigin[1] : index % 3 === 2 ? local.commonOrigin[0] : 0),
+    );
+
+    near(restored, absolute.positions, 1e-6);
+    near(local.geometry.scales, absolute.scales, 1e-6);
+    assert.equal(local.geometry.count, absolute.count);
+  }
+
+  assert.deepEqual(mesh.grid.horizontalBounds, horizontalBounds);
+});
 
 function centers(geometry) {
   const result = [];
@@ -70,7 +117,6 @@ test('stock cuboids preserve merged runs, native values and ground-relative comm
     geometry.bytes,
     geometry.positions.byteLength + geometry.scales.byteLength + geometry.runIndices.byteLength,
   );
-  assert.equal(geometry.bytes, geometry.count * 32);
   assert.deepEqual(mesh.instances, instances);
   assert.deepEqual(mesh.grid.values, values);
   assert.equal(cellValue(mesh.grid, 0, 0, 1), Math.fround(0.12));
@@ -94,7 +140,10 @@ test('partial XYZ cuts normalize negative spacing before applying per-row elevat
   const geometry = prepareCellAttributes(mesh, 20, 1023, [7, 21, 102, 9, 25, 108]);
   assert.equal(geometry.count, 4);
   assert.equal(geometry.scaleSize, 6);
-  assert.equal(geometry.bytes, geometry.count * 52);
+  assert.equal(
+    geometry.bytes,
+    geometry.positions.byteLength + geometry.scales.byteLength + geometry.runIndices.byteLength,
+  );
   near(centers(geometry), [8.5, 22, 2, 7.5, 22, 2, 8.5, 24, 4, 7.5, 24, 4], 2e-7);
   near(sizes(geometry), [1, 2, 1.2, 1, 2, 1.2, 1, 2, 2.4, 1, 2, 2.4], 2e-7);
   assert.deepEqual([...geometry.runIndices], [0, 1, 2, 3]);

@@ -36,7 +36,7 @@ export type { ZarrFetch, ZarrFetchContext, ZarrLoadOptions } from './layer-reque
 export { openZarrGridReader } from './open-grid-reader.js';
 export { resampleGeographicVolumeToMercator } from './renderer-inputs/mercator-resampling.js';
 export { prepareGridCells } from './renderer-inputs/prepare-cells.js';
-export { prepareGridVolume } from './renderer-inputs/prepare-volume.js';
+export { type GridVolumeOptions, prepareGridVolume } from './renderer-inputs/prepare-volume.js';
 export { openZarrStore } from './storage/open-store.js';
 export type {
   IcechunkReference,

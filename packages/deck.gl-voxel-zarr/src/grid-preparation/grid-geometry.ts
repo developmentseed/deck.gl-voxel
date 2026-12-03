@@ -4,21 +4,37 @@ import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import type {
   GridPlacement,
   GridReadRegion,
+  GridRegion,
   PreparedGrid,
   PrepareGridOptions,
 } from './grid-types.js';
 import { DEFAULT_MAX_CELLS } from './grid-types.js';
 import type { GridReadContext } from './read-array.js';
-import { readVerticalCoordinates, validateGridVerticalAxis } from './vertical-coordinates.js';
+import {
+  createRegularVerticalCoordinates,
+  readVerticalCoordinates,
+  validateGridVerticalAxis,
+} from './vertical-coordinates.js';
 
+/**
+ * Default 128 MiB limit for preparation arrays and temporary coordinate reads
+ * and one progress snapshot. Decoded source chunks have a separate cache budget.
+ * This application limit can be overridden with maxBytes.
+ */
 const DEFAULT_MAX_GRID_BYTES = 128 * 1024 * 1024;
 const SPATIAL_ROLES = ['x', 'y', 'z'] as const;
 
 /**
- * Checks bounds and allocation limits and reads physical
- * coordinates without loading scalar values.
+ * Checks the region and allocation limits before reading physical coordinates.
+ * Does not read scalar values.
+ * @param useOutputVertical - Uses configured output heights instead of per-column source heights.
+ * Shared height axes and stored intervals are still read. Use this only for navigation bounds.
  */
-export async function readGridGeometry(field: FieldMetadata, options: PrepareGridOptions) {
+export async function readGridGeometry(
+  field: FieldMetadata,
+  options: PrepareGridOptions,
+  useOutputVertical = false,
+) {
   options.signal?.throwIfAborted();
 
   const array = field.array;
@@ -35,32 +51,7 @@ export async function readGridGeometry(field: FieldMetadata, options: PrepareGri
 
   const { maxCells, maxBytes } = getGridLimits(options);
 
-  if (start.length !== 3 || end.length !== 3 || step.length !== 3) {
-    throw new Error('Grid region requires three indices in XYZ order.');
-  }
-
-  for (let axis = 0; axis < 3; axis++) {
-    const first = start[axis],
-      last = end[axis],
-      stride = step[axis],
-      size = sizes[axis];
-
-    if (
-      first === undefined ||
-      last === undefined ||
-      stride === undefined ||
-      size === undefined ||
-      ![first, last, stride].every(Number.isSafeInteger) ||
-      first < 0 ||
-      last <= first ||
-      last > size ||
-      stride < 1
-    ) {
-      throw new Error(
-        'Grid region requires ordered in-bounds XYZ indices and positive integer steps.',
-      );
-    }
-  }
+  validateGridRegion(options.region, sizes);
 
   const sourceDimensions: Vector3 = [
     Math.ceil((end[0] - start[0]) / step[0]),
@@ -93,12 +84,15 @@ export async function readGridGeometry(field: FieldMetadata, options: PrepareGri
   const sampleBytes = Float32Array.BYTES_PER_ELEMENT + Uint8Array.BYTES_PER_ELEMENT;
   const preparedBytes = sourceCount * sampleBytes;
 
+  // Count a height for every source sample even when one shared Z axis would
+  // need less memory. Per-column heights require that full allocation. A second
+  // coordinate allowance below covers temporary values read before heights are converted to meters.
   const centerBytes = sourceCount * Float64Array.BYTES_PER_ELEMENT;
-  const boundBytes = field.coordinates.some(
-    (coordinate) => coordinate.role === 'z' && coordinate.boundsPath,
-  )
-    ? sourceDimensions[2] * 2 * Float64Array.BYTES_PER_ELEMENT
-    : 0;
+  const boundBytes =
+    options.verticalBounds ||
+    field.coordinates.some((coordinate) => coordinate.role === 'z' && coordinate.boundsPath)
+      ? sourceDimensions[2] * 2 * Float64Array.BYTES_PER_ELEMENT
+      : 0;
   const coordinateBytes = centerBytes + boundBytes;
   const selectedReadBytes = coordinateBytes;
 
@@ -185,7 +179,14 @@ export async function readGridGeometry(field: FieldMetadata, options: PrepareGri
     signal: options.signal ?? new AbortController().signal,
   };
 
-  const vertical = await readVerticalCoordinates(context, sourceDimensions);
+  // Navigation only needs a bounding box. Preparing values still reads and checks source heights.
+  const hasColumnHeights = field.coordinates.some(
+    (coordinate) => coordinate.role === 'z' && coordinate.array.shape.length > 1,
+  );
+  const vertical =
+    useOutputVertical && target && hasColumnHeights
+      ? createRegularVerticalCoordinates(target)
+      : await readVerticalCoordinates(context, sourceDimensions);
 
   return { context, dimensions, sourceDimensions, horizontal, vertical };
 }
@@ -200,6 +201,38 @@ export function getGridLimits(options: Pick<PrepareGridOptions, 'maxCells' | 'ma
   }
 
   return { maxCells, maxBytes };
+}
+
+/** Checks source index bounds without requiring a full frame allocation. */
+export function validateGridRegion(region: GridRegion, sizes: Vector3): void {
+  const stride = region.step ?? [1, 1, 1];
+
+  if (region.start.length !== 3 || region.end.length !== 3 || stride.length !== 3) {
+    throw new Error('Grid region requires three indices in XYZ order.');
+  }
+
+  for (let axis = 0; axis < 3; axis++) {
+    const first = region.start[axis],
+      last = region.end[axis],
+      step = stride[axis],
+      size = sizes[axis];
+
+    if (
+      first === undefined ||
+      last === undefined ||
+      step === undefined ||
+      size === undefined ||
+      ![first, last, step].every(Number.isSafeInteger) ||
+      first < 0 ||
+      last <= first ||
+      last > size ||
+      step < 1
+    ) {
+      throw new Error(
+        'Grid region requires ordered in-bounds XYZ indices and positive integer steps.',
+      );
+    }
+  }
 }
 
 /** Checks dimension lengths and finds the X and Y and Z dimensions for opening and reading. */
@@ -226,7 +259,7 @@ export function getGridDimensions(field: FieldMetadata): Vector3 {
   return [x, y, z];
 }
 
-/** Requires a valid fixed index for each non-spatial dimension before fetching chunks. */
+/** Requires a valid fixed index for each dimension other than X/Y/Z before fetching chunks. */
 export function validateGridSelection(
   field: FieldMetadata,
   selection: Readonly<Record<number, number>>,
@@ -294,6 +327,8 @@ function getHorizontalPlacement(
     );
   }
 
+  // These four transform values describe how rows and columns are placed.
+  // Reject a transform that would flatten the whole grid into a line or point.
   const [a, b, , d, e] = transform;
   const determinant = a * e - b * d;
 
@@ -306,6 +341,8 @@ function getHorizontalPlacement(
     throw new Error('Grid XY placement must be a finite invertible affine transform.');
   }
 
+  // A node affine already describes sample positions. A pixel affine describes
+  // cell edges so its sample center is half a cell further along each axis.
   const offset = field.geoZarr?.registration === 'node' ? 0 : 0.5;
   const outputToSource = compose(
     translation(start[0] + offset, start[1] + offset),

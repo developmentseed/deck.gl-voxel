@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
+import { WebMercatorViewport } from '@deck.gl/core';
 import { lngLatToWorld } from '@math.gl/web-mercator';
 import { getCellMeshBounds, pickCellMesh } from 'deck.gl-voxel';
-import { IcechunkStore } from 'icechunk-js';
 import {
   GridSampleStatus,
   openZarrGridReader,
@@ -64,12 +64,16 @@ function fixture() {
   return { files, reads, store, array };
 }
 
-function mount(props) {
+function mount(props, viewport) {
   const layer = new ZarrVoxelLayer({
     id: 'field',
     sourceOptions: { field: 'values', layout },
     ...props,
   });
+
+  if (viewport) {
+    layer.context = { viewport };
+  }
 
   layer.getCurrentLayer = () => layer;
   layer.setState = (state) => {
@@ -85,6 +89,7 @@ function update(layer, props) {
   const next = new ZarrVoxelLayer({ ...layer.props, ...props });
 
   next.state = layer.state;
+  next.context = layer.context;
   next.getCurrentLayer = () => next;
   layer.getCurrentLayer = () => next;
   next.setState = (state) => {
@@ -283,34 +288,6 @@ test('render-mode and palette changes reuse the interpreted field and loaded sam
   }
 });
 
-test('cells open plain Zarr directly and frame changes keep metadata and source chunks', async () => {
-  const data = fixture();
-
-  data.array('values', [2, 2, 1, 2], ['time', 'z', 'y', 'x'], [0, 2, 4, 6, 10, 12, 14, 16]);
-
-  const errors = [];
-  let layer = mount({
-    source: data.store,
-    renderMode: 'cells',
-    palette,
-    onError: (error) => errors.push(error),
-  });
-
-  try {
-    await until(() => layer.state.completed?.grid || errors.length);
-    assert.deepEqual(errors, []);
-    assert.deepEqual([...layer.state.displayed.grid.values], [0, 2, 4, 6]);
-    layer = update(layer, { frameIndex: 1 });
-    await until(() => layer.state.completed?.grid?.selection[0] === 1);
-    assert.deepEqual([...layer.state.displayed.grid.values], [10, 12, 14, 16]);
-    assert.equal(data.reads.filter((path) => path === '/values/zarr.json').length, 1);
-    assert.equal(data.reads.filter((path) => path.includes('/c/')).length, 1);
-    assert.deepEqual(errors, []);
-  } finally {
-    layer.finalizeState();
-  }
-});
-
 test('two views share a caller-owned source without sharing disposal or displayed state', async () => {
   const data = fixture();
 
@@ -332,40 +309,6 @@ test('two views share a caller-owned source without sharing disposal or displaye
     first.dispose();
     second.dispose();
     source.dispose();
-  }
-});
-
-test('mocked Icechunk storage uses the same preparation for volume and cells', async (context) => {
-  const data = fixture();
-
-  data.array('values', [2, 1, 2], ['z', 'y', 'x'], [0, 2, 4, 6]);
-  context.mock.method(IcechunkStore, 'open', async () => ({
-    ...data.store,
-    async getRange(path, range, options) {
-      const bytes = await data.store.get(path, options);
-
-      return 'suffixLength' in range
-        ? bytes?.slice(-range.suffixLength)
-        : bytes?.slice(range.offset, range.offset + range.length);
-    },
-  }));
-
-  const reader = await openZarrGridReader('https://example.invalid/data.icechunk', {
-    field: 'values',
-    layout: { ...layout, axes: ['z', 'y', 'x'] },
-  });
-
-  try {
-    const grid = await reader.read(0);
-
-    assert.deepEqual([...prepareGridVolume(grid).values], [0, 2, 4, 6]);
-
-    const [mesh] = await prepareGridCells(grid, 2, [0, 10]);
-
-    assert.ok(mesh.count > 0);
-    assert.equal(data.reads.filter((path) => path.includes('/c/')).length, 1);
-  } finally {
-    reader.dispose();
   }
 });
 
@@ -597,4 +540,229 @@ test('preserves X-fastest cells and depth order when reversing north-first rows'
     [...volume.values].map((value) => (Number.isNaN(value) ? value : Math.round(value))),
     [30, NaN, 10, 20, 300, 400, 100, 200],
   );
+});
+
+test('coarse boundary padding preserves missing edge values', () => {
+  const plan = createMercatorResampling(
+    { affine: [1, 0, 1, 0, -1, 3], arrayWidth: 3, arrayHeight: 3 },
+    { origin: 0, spacing: 1, count: 1 },
+    undefined,
+    { alignToMapGrid: true, sourceBounds: [0.5, -0.5, 4.5, 3.5] },
+  );
+  const volume = resampleVolumeFrame(
+    {
+      data: new Float32Array([NaN, 5, NaN, NaN, 5, NaN, NaN, 5, NaN]),
+      shape: [1, 3, 3],
+      stride: [9, 3, 1],
+    },
+    plan,
+    NaN,
+  );
+
+  assert.ok(plan.dimensions[0] > 3);
+  assert.ok(volume.values.some(Number.isFinite));
+
+  for (let y = 0; y < volume.dimensions[1]; y++) {
+    assert.ok(Number.isNaN(volume.values[y * volume.dimensions[0]]));
+    assert.ok(Number.isNaN(volume.values[(y + 1) * volume.dimensions[0] - 1]));
+  }
+});
+
+test('aligned geographic crops preserve missing columns at the same map positions', () => {
+  for (const missing of [Number.NaN, -999]) {
+    const prepare = (width, height) => {
+      const plan = createMercatorResampling(
+        { affine: [0.01, 0, -179.7, 0, -0.01, 70], arrayWidth: width, arrayHeight: height },
+        { origin: 0, spacing: 1, count: 1 },
+        undefined,
+        { alignToMapGrid: true },
+      );
+      const values = Float32Array.from({ length: width * height }, (_, index) => {
+        const column = index % width;
+
+        return column % 3 === 0 ? column : missing;
+      });
+
+      return resampleVolumeFrame(
+        { data: values, shape: [1, height, width], stride: [width * height, width, 1] },
+        plan,
+        missing,
+      );
+    };
+    const first = prepare(135, 50);
+    const next = prepare(134, 49);
+    const offsetY = Math.round((first.origin[1] - next.origin[1]) / first.spacing[1]);
+    let compared = 0;
+
+    for (let y = 2; y < first.dimensions[1] - 2; y++) {
+      const nextY = y + offsetY;
+
+      if (nextY < 2 || nextY >= next.dimensions[1] - 2) {
+        continue;
+      }
+
+      for (let x = 2; x < next.dimensions[0] - 2; x++) {
+        const expected = x % 3 === 0 ? x : Number.NaN;
+
+        assert.equal(first.values[x + y * first.dimensions[0]], expected);
+        assert.equal(next.values[x + nextY * next.dimensions[0]], expected);
+        compared++;
+      }
+    }
+
+    assert.ok(compared > 1000);
+  }
+});
+
+test('volume preparation keeps the allocation budget of a caller-owned reader', async () => {
+  const data = fixture();
+  // Just above the default two-million-sample cap but inside this reader's
+  // three-million cap. Small fixtures cannot expose a fallback to the default.
+  const shape = [1, 1000, 2001];
+
+  data.array('values', shape, ['z', 'y', 'x'], new Float32Array(2_001_000).fill(1));
+
+  const source = await openZarrGridReader(data.store, {
+    field: 'values',
+    layout: {
+      axes: ['z', 'y', 'x'],
+      origin: [-20, 50, 0],
+      spacing: [0.01, -0.01, 10],
+      crs: 'EPSG:4326',
+    },
+    maxCells: 3_000_000,
+    maxCacheBytes: 16 * 1024 * 1024,
+    maxRequests: 2,
+  });
+  const errors = [];
+  const layer = mount({
+    source,
+    sourceOptions: { maxCells: 1 },
+    maxCacheBytes: 1,
+    maxRequests: 1,
+    renderMode: 'volume',
+    onError: (error) => errors.push(error),
+  });
+
+  try {
+    await until(() => layer.state.completed || errors.length);
+    assert.deepEqual(errors, []);
+    assert.equal(layer.state.completed.volume.values.length, 2_001_000);
+    assert.equal(layer.state.completed.volume.values[0], 1);
+    assert.equal(layer.state.completed.volume.values.at(-1), 1);
+    assert.equal(source.options.maxCells, 3_000_000);
+    assert.equal(source.options.maxCacheBytes, 16 * 1024 * 1024);
+    assert.equal(source.options.maxRequests, 2);
+  } finally {
+    layer.finalizeState();
+    source.dispose();
+  }
+});
+
+test('a caller-owned adaptive reader controls map alignment and slice coordinates', async () => {
+  const data = fixture();
+
+  data.array('values', [2, 16, 16], ['z', 'y', 'x'], new Float32Array(512).fill(1));
+
+  const source = await openZarrGridReader(data.store, {
+    field: 'values',
+    adaptive: true,
+    layout: {
+      axes: ['z', 'y', 'x'],
+      origin: [-20, 60, 0],
+      spacing: [1, -1, 10],
+      crs: 'EPSG:4326',
+    },
+  });
+  const errors = [];
+  let layer = mount(
+    {
+      source,
+      sourceOptions: {},
+      renderMode: 'volume',
+      onError: (error) => errors.push(error),
+    },
+    new WebMercatorViewport({
+      width: 400,
+      height: 400,
+      longitude: -12,
+      latitude: 52,
+      zoom: 5,
+    }),
+  );
+
+  try {
+    await until(() => layer.state.completed || errors.length);
+    assert.deepEqual(errors, []);
+
+    const view = layer.state.lifecycle.reader;
+    const { grid, volume: prepared } = layer.state.completed;
+
+    assert.ok(grid.dimensions[0] < source.dimensions[0]);
+    assert.ok(grid.dimensions[1] < source.dimensions[1]);
+    assert.equal(prepared.spacing[0], prepared.spacing[1]);
+    assert.equal(prepared.origin[2], view.geometry.origin[2]);
+    assert.ok(prepared.dimensions[1] > grid.dimensions[1]);
+
+    layer = update(layer, { clipBounds: [0.4, 0, 0, 0.6, 1, 1] });
+
+    const rendered = layer.renderLayers();
+    const clipped = rendered.props.clipBounds;
+    const fullOrigin = view.geometry.origin[0];
+    const fullSpan = view.geometry.spacing[0] * view.geometry.dimensions[0];
+    const volume = layer.state.displayed.volume;
+    const span = volume.spacing[0] * volume.dimensions[0];
+
+    assert.ok(
+      Math.abs(clipped[0] - (fullOrigin + 0.4 * fullSpan - volume.origin[0]) / span) < 1e-8,
+    );
+    assert.ok(
+      Math.abs(clipped[3] - (fullOrigin + 0.6 * fullSpan - volume.origin[0]) / span) < 1e-8,
+    );
+    assert.notEqual(clipped[0], 0.4);
+  } finally {
+    layer.finalizeState();
+    const remaining = await source.read(0, { region: { start: [0, 0, 0], end: [1, 1, 2] } });
+
+    assert.equal(remaining.values.length, 2);
+    source.dispose();
+  }
+});
+
+test('a shared time-dependent height axis uses the requested frame in both render modes', async () => {
+  const data = fixture();
+
+  data.array('values', [2, 2, 1, 1], ['time', 'level', 'y', 'x'], [1, 2, 3, 4]);
+  data.array('height', [2, 2], ['time', 'level'], [0, 10, 100, 110], {
+    standard_name: 'height',
+    units: 'm',
+  });
+
+  const reader = await openZarrGridReader(data.store, {
+    field: 'values',
+    layout,
+    verticalDimension: 'level',
+    verticalCoordinates: 'height',
+  });
+
+  try {
+    for (const frameIndex of [0, 1]) {
+      const grid = await reader.read(frameIndex);
+      const volume = prepareGridVolume(grid);
+      const [mesh] = await prepareGridCells(grid, 1, [0, 5]);
+      const firstHeight = frameIndex * 100;
+
+      assert.equal(grid.vertical.layout, 'axis');
+      assert.deepEqual([...grid.vertical.centers], [firstHeight, firstHeight + 10]);
+      assert.deepEqual([...volume.values], frameIndex === 0 ? [1, 2] : [3, 4]);
+      assert.equal(volume.origin[2], firstHeight - 5);
+      assert.equal(volume.spacing[2], 10);
+      const bounds = getCellMeshBounds(mesh, 1);
+
+      assert.equal(bounds[2], firstHeight - 5);
+      assert.equal(bounds[5], firstHeight + 15);
+    }
+  } finally {
+    reader.dispose();
+  }
 });

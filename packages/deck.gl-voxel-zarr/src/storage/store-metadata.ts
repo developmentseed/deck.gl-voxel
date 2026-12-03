@@ -5,6 +5,7 @@ import type { ZarrStore } from './store-types.js';
 /** Store and format information found in the root metadata. */
 export interface MetadataReadResult {
   readonly store: ZarrStore;
+
   /** Undefined when Zarrita must detect the format while opening a node. */
   readonly format: 'v2' | 'v3' | undefined;
 }
@@ -22,10 +23,13 @@ export async function readStoreMetadata(
 ): Promise<MetadataReadResult> {
   signal?.throwIfAborted();
 
+  // Metadata is small and shared by opening and level discovery. Cache only
+  // complete metadata documents so this store wrapper never keeps scalar chunks
+  // or partial byte ranges in addition to the decoded source-chunk cache.
   const cached = withReadCancellation(
     withByteCaching(input, {
       keyFor: (path, range) =>
-        !range && (path === '/zarr.json' || path === '/.zmetadata') ? path : undefined,
+        !range && /\/(?:zarr\.json|\.zarray|\.zattrs|\.zmetadata)$/.test(path) ? path : undefined,
     }),
   );
   const readDocument = async (path: AbsolutePath): Promise<unknown> => {
@@ -49,6 +53,8 @@ export async function readStoreMetadata(
   let format: 'v2' | 'v3' | undefined = metadata === undefined ? undefined : 'v3';
   let consolidatedFormat: 'v2' | 'v3' | undefined;
 
+  // A store that already exposes consolidated contents owns its metadata view.
+  // Preserve its extensions rather than replacing that view with another wrapper.
   if (input.contents) {
     return { store: input, format };
   }

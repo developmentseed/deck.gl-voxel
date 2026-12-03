@@ -26,86 +26,103 @@ type ZarrSourceLayerProps = {
    */
   source:
     ZarrStoreInput | GridReader | ((signal: AbortSignal) => Promise<ZarrStoreInput | GridReader>);
+
   /**
    * Field selection and placement passed to {@link openZarrGridViewReader}.
    * Omit field when the store has only one field. Equivalent options keep the reader open.
-   * An opened GridReader retains its own field options and budgets.
+   * An opened GridReader keeps its own field options and budgets.
    */
   sourceOptions?: ZarrGridSourceOptions;
+
   /**
    * Maximum samples in the selected source grid or prepared output.
    * Overrides sourceOptions.maxCells when opening a store.
+   * A supplied GridReader keeps its read budget. This prop still limits geographic volume output.
    * Grid copies and sample status arrays and cached chunks use additional memory.
-   * @default sourceOptions.maxCells or DEFAULT_MAX_CELLS
+   * @default The opened reader's maxCells or DEFAULT_MAX_CELLS
    */
   maxCells?: number;
+
   /**
    * Handles requests for a source URL. Return an unparsed Response.
    * Preserve context.request when rewriting URLs so ranges and cancellation keep working.
    * A custom source opener configures its own transport.
    */
   fetch?: ZarrFetch;
+
   /**
    * HTTP settings for a source URL. Supports core.fetch and the older fetch alias.
    * Pass a new object when settings change.
    */
   loadOptions?: ZarrLoadOptions;
+
   /**
    * Zero-based time index. Use zero for a field with no time axis.
    * @default 0
    */
   frameIndex?: number;
+
   /**
-   * Fixed non-spatial indices keyed by stored dimension number. Use frameIndex for time. Changes
+   * Fixed indices for extra dimensions such as forecast run or ensemble member. Use frameIndex for time. Changes
    * reuse metadata and native chunks.
    */
   selection?: Readonly<Record<number, number>>;
+
   /**
    * Prepared samples for either render mode. Camera selection may
    * leave samples unread. Treat arrays as read-only.
    */
   onGridLoad?: (grid: PreparedGrid) => void;
+
   /**
    * Progress snapshots for either render mode. Value and status
    * arrays are copied. Treat all arrays as read-only.
    */
   onGridProgress?: (grid: PreparedGrid) => void;
+
   /**
    * Byte limit for cached decoded chunks when opening a store. A supplied GridReader keeps its own budget.
-   * Displayed grids, pending reads and GPU resources are outside this limit
-   * Removes the least recently used native chunks
+   * Displayed grids and pending reads and GPU resources are outside this limit.
+   * Removes the least recently used native chunks.
    * @default 67108864
    */
   maxCacheBytes?: number;
+
   /**
    * Timeout in milliseconds for opening or reading a frame. Zero disables the timeout.
    * @default 0
    */
   requestTimeout?: number;
+
   /**
    * Maximum native chunk reads running at once when opening a store. A supplied GridReader keeps its own limit.
    * @default 6
    */
   maxRequests?: number;
+
   /**
-   * Wait this many milliseconds after camera movement before starting a read
-   * Frame changes load immediately
+   * Wait this many milliseconds after camera movement before starting a read.
+   * Frame changes load immediately.
    * @default 80
    */
   debounceTime?: number;
+
   /**
    * Receives partial volume data in volume or isosurface mode.
    * Missing and unread samples are NaN. Treat the arrays as read-only.
    */
   onVolumeProgress?: (volume: VoxelData) => void;
+
   /** Borrows the opened view for inspection. The layer owns its reads and disposal. */
   onSourceLoad?: (reader: GridViewReader) => void;
+
   /**
    * Receives completed volume data in volume or isosurface mode.
    * Camera selection may leave samples unread and call this again for the same time index.
    * Treat the arrays as read-only.
    */
   onVolumeLoad?: (volume: VoxelData) => void;
+
   /**
    * Reports when the requested frame starts loading and when it finishes or fails.
    */

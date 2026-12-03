@@ -1,10 +1,29 @@
 import { Matrix4 } from '@math.gl/core';
-import type { Vector3 } from 'deck.gl-voxel';
+import type { Vector3, VoxelGeometry } from 'deck.gl-voxel';
+import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import type { Axis } from '../arrays/coordinate-metadata.js';
 import type { VoxelDebugChunk } from '../diagnostics.js';
+import { getGridDimensions } from '../grid-preparation/grid-geometry.js';
+import type {
+  GridRegion,
+  GridVerticalAxis,
+  GridVerticalCoordinates,
+} from '../grid-preparation/grid-types.js';
+import { getAxisCellBounds } from '../grid-preparation/vertical-coordinates.js';
+import {
+  type getGridEdges,
+  getGridElevationScale,
+  MAX_MAP_LATITUDE,
+  MAX_MAP_LONGITUDE,
+  projectGridPoint,
+} from '../renderer-inputs/map-coordinates.js';
 import type { MercatorResamplingPlan } from '../renderer-inputs/mercator-resampling.js';
 
-// Limit priorities for chunk centers that project close to the camera plane.
+/**
+ * Read chunks near the screen center first. Their distance score can become
+ * very large near the camera so stop that score at 100. This only sets read
+ * order. It is not a pixel distance or a limit of 100 chunks.
+ */
 const MAX_VISIBLE_READ_PRIORITY = 100;
 
 /** Source chunk selected for copying into a dense output grid. */
@@ -16,7 +35,7 @@ export interface GridChunkSelection {
   readonly priority: number;
 }
 
-/** Array geometry and interpolation footprints used by pure camera selection. */
+/** Source dimensions and output ranges used to select chunks without reading values. */
 export type GridSelectionSource = {
   readonly dimensions: Vector3;
   readonly axes: readonly Axis[];
@@ -88,7 +107,11 @@ export function getChunkOutputRanges(
   return ranges;
 }
 
-/** Keeps one neighboring source cell around each chunk for interpolation at its edges. */
+/**
+ * Selects native chunks intersecting the camera and slice bounds. Visibility
+ * includes one neighboring source cell so values near an edge can blend with
+ * their neighbor. Storage still returns each complete compressed chunk.
+ */
 export function selectGridChunks(
   source: GridSelectionSource,
   frameIndex: number,
@@ -192,4 +215,187 @@ export function selectGridChunks(
   }
 
   return result.sort((left, right) => left.priority - right.priority);
+}
+
+/**
+ * Describes native chunks touched by a sampled region within the full map extent.
+ * Bounds are fractions of geometry before display transforms such as exaggeration.
+ * @param elevationMode - Uses a fixed height scale for volumes or a scale per latitude for cells.
+ */
+export function describeGridRegionChunks(
+  field: FieldMetadata,
+  region: GridRegion,
+  selection: Readonly<Record<number, number>>,
+  geometry: VoxelGeometry,
+  edges: ReturnType<typeof getGridEdges>,
+  vertical: GridVerticalCoordinates,
+  verticalRegion: GridRegion,
+  outputVertical: GridVerticalAxis,
+  volumeToClip: readonly number[],
+  elevationMode: 'uniform' | 'latitude' = 'uniform',
+): Array<GridChunkSelection & { min: Vector3; max: Vector3 }> {
+  const axes = field.dimensions.map((dimension) => dimension.role);
+  const sizes = XYZ.map(
+    (axis) => field.array.chunks[axes.indexOf((['x', 'y', 'z'] as const)[axis])] ?? 1,
+  );
+  const dimensions = getGridDimensions(field);
+  const chunks = XYZ.map((axis) => {
+    const indices = new Set<number>();
+    const step = region.step?.[axis] ?? 1;
+
+    for (let index = region.start[axis]; index < region.end[axis]; index += step) {
+      indices.add(Math.floor(index / (sizes[axis] ?? 1)));
+    }
+
+    return [...indices];
+  });
+  const origin = geometry.origin ?? [0, 0, 0];
+  const spacing = geometry.spacing ?? [1, 1, 1];
+  const transform = new Matrix4(volumeToClip);
+  const hasColumnHeights = field.coordinates.some(
+    (coordinate) => coordinate.role === 'z' && coordinate.array.shape.length > 1,
+  );
+  const physicalEdge = (index: number): number => {
+    const count = vertical.centers.length;
+    const local = Math.max(
+      0,
+      Math.min(count, (index - verticalRegion.start[2]) / (verticalRegion.step?.[2] ?? 1)),
+    );
+
+    if (vertical.layout !== 'axis' || hasColumnHeights) {
+      return outputVertical.origin + local * outputVertical.spacing;
+    }
+
+    // A lone height has no native cell edges. The explicit output axis supplies its display bounds.
+    if (count === 1 && !vertical.bounds && !vertical.regular) {
+      return outputVertical.origin + local * outputVertical.spacing * outputVertical.count;
+    }
+
+    const cell = Math.min(count - 1, Math.floor(local));
+    const bounds = getAxisCellBounds(vertical, cell);
+
+    return local === count ? bounds[1] : bounds[0];
+  };
+  const position = (x: number, y: number, z: number): Vector3 => {
+    const sourceX = edges.x + x * edges.dx;
+    const sourceY = edges.y + y * edges.dy;
+
+    // A displayed cell extends on both sides of its sample position. At the
+    // map edge its box may extend past the supported range even though the sample
+    // is valid. Stop only the inspector outline at the map edge.
+    const projected = projectGridPoint(
+      edges.crs === 'EPSG:4326'
+        ? Math.max(-MAX_MAP_LONGITUDE, Math.min(MAX_MAP_LONGITUDE, sourceX))
+        : sourceX,
+      edges.crs === 'EPSG:4326'
+        ? Math.max(-MAX_MAP_LATITUDE, Math.min(MAX_MAP_LATITUDE, sourceY))
+        : sourceY,
+      edges.crs,
+    );
+
+    return [
+      (projected[0] - origin[0]) / (spacing[0] * geometry.dimensions[0]),
+      (projected[1] - origin[1]) / (spacing[1] * geometry.dimensions[1]),
+      (physicalEdge(z) - outputVertical.origin) / (outputVertical.spacing * outputVertical.count),
+    ];
+  };
+  const result: Array<GridChunkSelection & { min: Vector3; max: Vector3 }> = [];
+
+  for (const z of chunks[2] ?? []) {
+    for (const y of chunks[1] ?? []) {
+      for (const x of chunks[0] ?? []) {
+        const index = [x, y, z];
+        const start: Vector3 = [x * (sizes[0] ?? 1), y * (sizes[1] ?? 1), z * (sizes[2] ?? 1)];
+        const end: Vector3 = [
+          Math.min(dimensions[0] ?? 1, start[0] + (sizes[0] ?? 1)),
+          Math.min(dimensions[1] ?? 1, start[1] + (sizes[1] ?? 1)),
+          Math.min(dimensions[2] ?? 1, start[2] + (sizes[2] ?? 1)),
+        ];
+        const firstSample = XYZ.map(
+          (axis) =>
+            region.start[axis] +
+            Math.max(
+              0,
+              Math.ceil((start[axis] - region.start[axis]) / (region.step?.[axis] ?? 1)),
+            ) *
+              (region.step?.[axis] ?? 1),
+        );
+        const lastSample = XYZ.map(
+          (axis) =>
+            region.start[axis] +
+            Math.floor(
+              (Math.min(end[axis], region.end[axis]) - 1 - region.start[axis]) /
+                (region.step?.[axis] ?? 1),
+            ) *
+              (region.step?.[axis] ?? 1),
+        );
+        // Draw the area covered by the selected samples. Showing the full
+        // source chunk could suggest that we prepared more detail than we did.
+        const first = position(
+          (firstSample[0] ?? 0) + 0.5 - (region.step?.[0] ?? 1) / 2,
+          (firstSample[1] ?? 0) + 0.5 - (region.step?.[1] ?? 1) / 2,
+          start[2],
+        );
+        const last = position(
+          (lastSample[0] ?? 0) + 0.5 + (region.step?.[0] ?? 1) / 2,
+          (lastSample[1] ?? 0) + 0.5 + (region.step?.[1] ?? 1) / 2,
+          end[2],
+        );
+        const rowStart = edges.y + ((firstSample[1] ?? 0) + 0.5) * edges.dy;
+        const rowEnd = edges.y + ((lastSample[1] ?? 0) + 0.5) * edges.dy;
+        // Mercator's meter scale is smallest at the equator. Include latitude
+        // zero when a row span crosses it so the inspector encloses both the
+        // smallest and largest exaggerated cell heights in that span.
+        const rows = rowStart * rowEnd < 0 ? [rowStart, 0, rowEnd] : [rowStart, rowEnd];
+        const scales =
+          elevationMode === 'latitude'
+            ? rows.map((row) => getGridElevationScale(edges.x, row, edges.crs))
+            : [spacing[2] / outputVertical.spacing];
+        const heights = [physicalEdge(start[2]), physicalEdge(end[2])].flatMap((height) =>
+          scales.map(
+            (scale) => (height * scale - origin[2]) / (spacing[2] * geometry.dimensions[2]),
+          ),
+        );
+        const min: Vector3 = [
+          Math.min(first[0], last[0]),
+          Math.min(first[1], last[1]),
+          Math.min(...heights),
+        ];
+        const max: Vector3 = [
+          Math.max(first[0], last[0]),
+          Math.max(first[1], last[1]),
+          Math.max(...heights),
+        ];
+        const coordinates = axes.map((role, dimension) => {
+          const axis = role === 'x' ? 0 : role === 'y' ? 1 : role === 'z' ? 2 : undefined;
+
+          return axis === undefined
+            ? Math.floor((selection[dimension] ?? 0) / (field.array.chunks[dimension] ?? 1))
+            : (index[axis] ?? 0);
+        });
+        const center = transform.transform([
+          (min[0] + max[0]) / 2,
+          (min[1] + max[1]) / 2,
+          (min[2] + max[2]) / 2,
+          1,
+        ]);
+        const priority = Math.min(
+          MAX_VISIBLE_READ_PRIORITY,
+          Math.hypot(center[0] ?? 0, center[1] ?? 0) / (Math.abs(center[3] ?? 0) || 1),
+        );
+
+        result.push({
+          key: `${field.array.path}:${coordinates.join(',')}`,
+          coordinates,
+          start,
+          end,
+          min,
+          max,
+          priority,
+        });
+      }
+    }
+  }
+
+  return result;
 }

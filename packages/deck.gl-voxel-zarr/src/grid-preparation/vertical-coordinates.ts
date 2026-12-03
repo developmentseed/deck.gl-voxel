@@ -1,3 +1,12 @@
+/**
+ * @file Handles physical Z coordinates shared by volume and cells.
+ *
+ * Heights can be uneven or differ by column so array indices alone cannot
+ * describe their physical positions. Volume rendering needs evenly spaced
+ * heights in its 3D texture and can request resampling. Cells can keep the
+ * stored height intervals without resampling.
+ */
+
 import {
   type AbsolutePath,
   get,
@@ -22,12 +31,24 @@ import {
   readGridArray,
 } from './read-array.js';
 
+// Converting units can turn the same height into two slightly different numbers.
+// For example one calculation may give 10 and another 10.000000000000002.
+// Allow eight times JavaScript's basic rounding error when comparing heights.
+// This small allowance grows with the height value. It does not mean eight meters.
+const HEIGHT_ROUNDING_UNITS = 8;
+
+// Stored heights may have small rounding errors even when layers are evenly
+// spaced. Allow a difference up to 0.001 percent of the layer spacing. For layers
+// 10 meters apart this allows 0.0001 meters or 0.1 millimeters. Larger differences
+// mean the layers need resampling before volume rendering.
+const REGULAR_AXIS_RELATIVE_TOLERANCE = 1e-5;
+
 /**
  * Reads selected heights or depths in meters with positive values pointing up.
  * A shared axis has one center per Z level. Column heights use the same order as grid values.
  * Plain Zarr uses explicit placement when no physical coordinate array is supplied.
  * Missing column heights stay NaN. A shared axis cannot contain missing positions.
- * Returned coordinate arrays own their buffers and do not change cached source chunks.
+ * Returned arrays are separate from the cached chunks. Changing them does not change the cache.
  * @param dimensions - Selected sample counts in XYZ order.
  * @throws If coordinates are invalid or heights repeat or change direction within a column.
  */
@@ -43,6 +64,39 @@ export async function readVerticalCoordinates(
   }
 
   const coordinate = coordinates[0];
+
+  if (context.options.verticalBounds) {
+    const intervals = context.options.verticalBounds;
+
+    if (coordinate) {
+      throw new Error('Use either physical coordinate arrays or explicit vertical bounds.');
+    }
+
+    const storedDepth = context.field.dimensions.find((dimension) => dimension.role === 'z')?.size;
+
+    if (intervals.length !== storedDepth) {
+      throw new Error('Explicit vertical bounds must contain one pair per native Z cell.');
+    }
+
+    const bounds = new Float64Array(depth * 2);
+    const centers = new Float64Array(depth);
+
+    for (let z = 0; z < depth; z++) {
+      const pair = intervals[context.options.region.start[2] + z * context.step[2]];
+
+      bounds[z * 2] = pair?.[0] ?? Number.NaN;
+      bounds[z * 2 + 1] = pair?.[1] ?? Number.NaN;
+      centers[z] = ((pair?.[0] ?? Number.NaN) + (pair?.[1] ?? Number.NaN)) / 2;
+    }
+
+    validateVerticalIntervals(centers, bounds);
+
+    if (!areVerticalCentersMonotonic(centers, 1, false)) {
+      throw new Error('Explicit vertical bounds must follow one depth or height direction.');
+    }
+
+    return { layout: 'axis', centers, bounds };
+  }
 
   if (!coordinate) {
     const placement = context.options.placement;
@@ -83,6 +137,8 @@ export async function readVerticalCoordinates(
   }
 
   const fieldDimensionIndices = getCoordinateDimensionIndices(context.field, array);
+  // Rank alone does not make heights vary by column. For example [time, z]
+  // still becomes one shared axis after selecting the requested time index.
   const hasColumnHeights = fieldDimensionIndices.some((index) =>
     ['x', 'y'].includes(context.field.dimensions[index]?.role ?? ''),
   );
@@ -180,7 +236,15 @@ async function readVerticalBounds(
 
       bounds[z * 2 + vertex] = decodeValue(raw.data[offset] ?? Number.NaN, metadata) * scale;
     }
+  }
 
+  validateVerticalIntervals(centers, bounds);
+
+  return bounds;
+}
+
+function validateVerticalIntervals(centers: Float64Array, bounds: Float64Array): void {
+  for (let z = 0; z < centers.length; z++) {
     const low = Math.min(bounds[z * 2] ?? Number.NaN, bounds[z * 2 + 1] ?? Number.NaN);
     const high = Math.max(bounds[z * 2] ?? Number.NaN, bounds[z * 2 + 1] ?? Number.NaN);
     const center = centers[z] ?? Number.NaN;
@@ -204,8 +268,40 @@ async function readVerticalBounds(
       }
     }
   }
+}
 
-  return bounds;
+/** Physical edges of one cell on a shared height or depth axis. Missing neighbors leave NaN edges. */
+export function getAxisCellBounds(
+  vertical: GridVerticalCoordinates,
+  index: number,
+): readonly [number, number] {
+  if (vertical.bounds) {
+    return [vertical.bounds[index * 2] ?? Number.NaN, vertical.bounds[index * 2 + 1] ?? Number.NaN];
+  }
+
+  if (vertical.regular) {
+    const { origin, spacing } = vertical.regular;
+
+    return [origin + index * spacing, origin + (index + 1) * spacing];
+  }
+
+  if (vertical.centers.length === 1) {
+    throw new Error(
+      'A single native height requires interval bounds or explicit regular vertical sampling.',
+    );
+  }
+
+  // Coordinate centers alone do not declare thickness. Use midpoints between
+  // adjacent centers and extend each outside edge by half its nearest spacing.
+  // A missing neighbor stays NaN so no cell is drawn across an unknown interval.
+  const center = vertical.centers[index] ?? Number.NaN;
+  const previous = vertical.centers[index - 1] ?? Number.NaN;
+  const next = vertical.centers[index + 1] ?? Number.NaN;
+
+  return [
+    index === 0 ? center - (next - center) / 2 : (previous + center) / 2,
+    index === vertical.centers.length - 1 ? center + (center - previous) / 2 : (center + next) / 2,
+  ];
 }
 
 type VerticalGridSamples = Pick<PreparedGrid, 'values' | 'readiness' | 'vertical'>;
@@ -248,7 +344,8 @@ export function resampleVerticalSamples(
     const firstStatus = source.readiness[firstOffset];
     const secondStatus = source.readiness[secondOffset];
 
-    // (Gjore): A missing endpoint makes the result missing even if the other endpoint has not loaded.
+    // (Gjore): Once either endpoint is known to be missing no later chunk can
+    // make this blend valid. Keep Missing distinct from Unread for progress updates.
     if (firstStatus === GridSampleStatus.Missing || secondStatus === GridSampleStatus.Missing) {
       readiness[targetIndex] = GridSampleStatus.Missing;
 
@@ -296,7 +393,8 @@ export function resampleVerticalSamples(
     const sourceAscending = heightAt(column, firstValidLevel) <= heightAt(column, lastValidLevel);
     const outputAscending = targetAxis.spacing > 0;
 
-    // (Gjore): Follow the output heights in order so each cell can continue the previous search.
+    // (Gjore): Walk source levels in the output direction so the next output
+    // height continues this search instead of scanning the whole column again.
     const levelStep = sourceAscending === outputAscending ? 1 : -1;
     let previousLevel = levelStep === 1 ? firstValidLevel : lastValidLevel;
     let nextLevel = previousLevel;
@@ -318,7 +416,8 @@ export function resampleVerticalSamples(
           const low = Math.min(firstEdge, secondEdge);
           const high = Math.max(firstEdge, secondEdge);
 
-          // (Gjore): Leave out the upper edge so a boundary point belongs to only one cell.
+          // (Gjore): Include the lower edge but leave out the upper edge so a
+          // height at a shared boundary belongs to one cell only. This also works for depths.
           if (compareHeights(targetHeight, low) >= 0 && compareHeights(targetHeight, high) < 0) {
             writeSample(column, outputLevel, previousLevel);
             break;
@@ -369,7 +468,8 @@ export function resampleVerticalSamples(
       } else if (compareHeights(targetHeight, nextHeight) === 0) {
         writeSample(column, outputLevel, nextLevel);
       } else if (previousLevel !== nextLevel && Math.abs(nextLevel - previousLevel) === 1) {
-        // (Gjore): Keep gaps left by missing heights even when heights on both sides are known.
+        // (Gjore): Blend only adjacent native levels. Known heights on both
+        // sides of a missing level do not give us permission to fill that gap.
         const weight = (targetHeight - previousHeight) / (nextHeight - previousHeight);
 
         writeSample(column, outputLevel, previousLevel, nextLevel, weight);
@@ -386,7 +486,8 @@ export function resampleVerticalSamples(
  * @returns -1 below or 0 within tolerance or 1 above the second position.
  */
 function compareHeights(first: number, second: number): number {
-  const tolerance = 8 * Number.EPSILON * Math.max(1, Math.abs(first), Math.abs(second));
+  const tolerance =
+    HEIGHT_ROUNDING_UNITS * Number.EPSILON * Math.max(1, Math.abs(first), Math.abs(second));
 
   return Math.abs(first - second) <= tolerance ? 0 : Math.sign(first - second);
 }
@@ -417,9 +518,9 @@ export function createRegularVerticalCoordinates(
 }
 
 /**
- * Checks a regular physical axis before allocating coordinate arrays.
- * A large origin can make neighboring edges or centers round to the same number.
- * @throws If the count or meter bounds are invalid or neighboring positions become indistinguishable.
+ * Checks evenly spaced heights before creating their arrays. At very large
+ * heights JavaScript may round two nearby positions to the same number.
+ * @throws If the count or height limits are invalid or two positions round to the same number.
  */
 export function validateGridVerticalAxis(axis: GridVerticalAxis): void {
   const end = axis.origin + axis.count * axis.spacing;
@@ -482,7 +583,7 @@ export function getRegularVerticalAxis(
         ? second - first
         : Number.NaN;
   const origin = low ?? (first === undefined ? Number.NaN : first - spacing / 2);
-  const tolerance = Math.abs(spacing) * 1e-5;
+  const tolerance = Math.abs(spacing) * REGULAR_AXIS_RELATIVE_TOLERANCE;
 
   if (
     !Number.isFinite(origin) ||
@@ -512,7 +613,7 @@ export function getRegularVerticalAxis(
  * Missing values are checked before scale and offset are applied.
  * Multidimensional heights must be read through bounded grid preparation.
  * Returned values own their buffer and do not change source chunks.
- * @throws If values are missing or non-finite or do not run strictly in one direction.
+ * @throws If heights are missing or not finite or repeat or change direction.
  */
 export async function readVerticalValues(
   coordinate: CoordinateMetadata,

@@ -1,7 +1,14 @@
 import { CompositeLayer, type DefaultProps, type UpdateParameters } from '@deck.gl/core';
 import { Matrix4 } from '@math.gl/core';
-import { type CellMesh, getVoxelVolumeToCommon, type VoxelData, VoxelLayer } from 'deck.gl-voxel';
-import type { PreparedGrid } from './grid-preparation/grid-types.js';
+import {
+  type CellMesh,
+  getVolumeRegionClipBounds,
+  getVoxelVolumeToCommon,
+  type VoxelData,
+  VoxelLayer,
+} from 'deck.gl-voxel';
+import { DEFAULT_MAX_CELLS, type PreparedGrid } from './grid-preparation/grid-types.js';
+import { DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_REQUESTS } from './grid-reader.js';
 import { createZarrTransport, fetchZarrRequest, type ZarrLoadOptions } from './layer-requests.js';
 import { prepareGridCells } from './renderer-inputs/prepare-cells.js';
 import { prepareGridVolume } from './renderer-inputs/prepare-volume.js';
@@ -10,21 +17,24 @@ import { openZarrGridViewReader } from './viewport-loading/grid-view-reader.js';
 import { FULL_GRID_TO_CLIP } from './viewport-loading/visible-chunks.js';
 import type { ZarrVoxelLayerProps } from './zarr-voxel-layer-props.js';
 
-/** Keeps a grid and the renderer input prepared from it together. */
 type PreparedDisplay = { readonly grid: PreparedGrid } & (
   | { readonly kind: 'cells'; readonly meshes: CellMesh[] }
   | { readonly kind: 'volume'; readonly volume: VoxelData }
 );
 
-const DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024;
+// Wait for a brief pause in camera events before replacing the active view read.
+// Frame changes bypass this delay. The default is an interaction tuning choice.
+const DEFAULT_DEBOUNCE_MS = 80;
+
+// Zero disables the deadline. Slow stores can finish unless the caller sets a timeout.
 const DEFAULT_REQUEST_TIMEOUT = 0;
 
 /**
  * Owns one Zarr view and renders its prepared samples as volume or cells.
  * Camera reads select chunks when regular display geometry is available.
- * Other fields read their configured bounded region.
- * Keep the same layer ID to retain the field and source cache across time and render-mode changes.
- * Superseded reads cannot publish values or meshes.
+ * Other fields read their configured selected region.
+ * Keep the same layer ID to keep the field and source cache across time and render-mode changes.
+ * Cancelled older reads cannot publish values or meshes.
  * Removing the layer cancels its view and renderer children release their GPU resources.
  * A GridReader supplied by the caller remains caller-owned.
  */
@@ -38,8 +48,8 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     fetch: { type: 'function', value: fetchZarrRequest, compare: true },
     loadOptions: { type: 'object', value: {}, equal: equalOptions },
     frameIndex: 0,
-    maxRequests: 6,
-    debounceTime: 80,
+    maxRequests: DEFAULT_MAX_REQUESTS,
+    debounceTime: DEFAULT_DEBOUNCE_MS,
     maxCacheBytes: DEFAULT_MAX_CACHE_BYTES,
     requestTimeout: DEFAULT_REQUEST_TIMEOUT,
     valueRange: { type: 'array', value: [0, 1], compare: true },
@@ -53,6 +63,7 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
 
   declare state: {
     displayed: PreparedDisplay | undefined;
+
     /** Last completed result to restore if a later read fails. */
     completed: PreparedDisplay | undefined;
     loading: boolean;
@@ -62,11 +73,14 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
       timer: ReturnType<typeof setTimeout> | undefined;
       opening: AbortController | undefined;
       reading: AbortController | undefined;
+
       /** Style changes use this grid while its cell meshes are still being prepared. */
       preparing: { controller: AbortController; grid: PreparedGrid } | undefined;
     };
   };
 
+  // Deck replaces layer instances while keeping their state. Async callbacks
+  // must publish through the current instance rather than the one that started I/O.
   private get current(): ZarrVoxelLayer {
     const layer = this.getCurrentLayer();
 
@@ -100,6 +114,12 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
 
   override shouldUpdateState(params: UpdateParameters<this>): boolean {
     return super.shouldUpdateState(params) || Boolean(params.changeFlags.viewportChanged);
+  }
+
+  private get usesAdaptiveReads(): boolean {
+    // A caller-owned reader keeps its own settings. Layer sourceOptions may be
+    // empty or different and cannot tell us how the opened reader actually behaves.
+    return Boolean(this.state.lifecycle.reader?.gridReader.options.adaptive);
   }
 
   /** Starts opening in a promise so validation and I/O failures share the same error path. */
@@ -142,7 +162,9 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     ) {
       const grid = lifecycle.preparing?.grid ?? this.state.displayed?.grid;
 
-      if (grid) {
+      if (this.usesAdaptiveReads && !lifecycle.reading) {
+        void this.loadGrid();
+      } else if (grid) {
         void this.displayGrid(grid, undefined, 'style').catch((error: unknown) =>
           this.reportPreparationError(error),
         );
@@ -168,11 +190,10 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
       lifecycle.timer = setTimeout(() => {
         lifecycle.timer = undefined;
         void this.current.loadGrid();
-      }, props.debounceTime ?? 80);
+      }, props.debounceTime ?? DEFAULT_DEBOUNCE_MS);
     }
   }
 
-  /** Opens one view while keeping cancellation and source ownership in the same lifecycle. */
   private async openSource(request: AbortController): Promise<GridViewReader> {
     const props = this.props;
     const lifecycle = this.state.lifecycle;
@@ -254,6 +275,8 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
 
     return {
       volumeToClip,
+      viewportSize: [viewport.width, viewport.height],
+      elevationMode: current.props.renderMode === 'cells' ? 'latitude' : 'uniform',
       signal,
       ...(current.props.renderMode !== 'cells' &&
         current.props.clipBounds && { clipBounds: current.props.clipBounds }),
@@ -278,7 +301,7 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     }
   }
 
-  /** Debounced view changes let useful reads finish before replacing them with the next view. */
+  /** Replaces the active read and prevents cancelled reads from publishing late results. */
   private async loadGrid(): Promise<void> {
     const lifecycle = this.state.lifecycle;
 
@@ -290,6 +313,7 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     lifecycle.reading = request;
 
     const frameIndex = this.props.frameIndex ?? 0;
+    const renderMode = this.props.renderMode;
 
     this.setLoading(true);
 
@@ -309,6 +333,22 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
         onGridProgress: (partial) => {
           if (!signal.aborted) {
             this.current.props.onGridProgress?.(partial);
+
+            const displayed = this.current.state.displayed?.grid;
+
+            // A partial grid for another camera region has holes where its chunks
+            // have not arrived. Keep the completed coverage instead of flashing
+            // those holes while the new region or resolution is being prepared.
+            if (
+              displayed &&
+              this.current.usesAdaptiveReads &&
+              (displayed.field.array.path !== partial.field.array.path ||
+                !equalOptions(displayed.region, partial.region) ||
+                !equalOptions(displayed.selection, partial.selection))
+            ) {
+              return;
+            }
+
             void this.current.displayGrid(partial, signal).catch((error: unknown) => {
               if (!signal.aborted) {
                 this.reportPreparationError(error);
@@ -336,11 +376,15 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
       if (lifecycle.reading === request) {
         lifecycle.reading = undefined;
         this.setLoading(false);
+
+        if (this.current.usesAdaptiveReads && renderMode !== this.current.props.renderMode) {
+          void this.current.loadGrid();
+        }
       }
     }
   }
 
-  /** Discards stale preparation results. Reads still share the source cache. */
+  /** Prepares renderer input and ignores results from cancelled preparation. */
   private async displayGrid(
     grid: PreparedGrid,
     signal?: AbortSignal,
@@ -358,6 +402,8 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
     const prepareSignal = signal
       ? AbortSignal.any([signal, preparing.controller.signal])
       : preparing.controller.signal;
+    // A palette or renderer change can replace an already completed display.
+    // Preserve its completed status so a later failed read restores this version.
     const complete =
       update === 'complete' || (update === 'style' && current.state.completed?.grid === grid);
 
@@ -381,11 +427,26 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
           current.props.palette.length / 4,
           current.props.valueRange ?? [0, 1],
           prepareSignal,
+          lifecycle.reader?.sourceBounds,
         );
 
         displayed = { kind: 'cells', grid, meshes };
       } else {
-        displayed = { kind: 'volume', grid, volume: prepareGridVolume(grid) };
+        displayed = {
+          kind: 'volume',
+          grid,
+          volume: prepareGridVolume(grid, {
+            ...(lifecycle.reader?.volumeElevationScale !== undefined && {
+              elevationScale: lifecycle.reader.volumeElevationScale,
+            }),
+            alignToMapGrid: current.usesAdaptiveReads,
+            ...(lifecycle.reader?.sourceBounds && { sourceBounds: lifecycle.reader.sourceBounds }),
+            maxCells:
+              current.props.maxCells ??
+              lifecycle.reader?.gridReader.options.maxCells ??
+              DEFAULT_MAX_CELLS,
+          }),
+        };
       }
 
       prepareSignal.throwIfAborted();
@@ -466,7 +527,22 @@ export class ZarrVoxelLayer extends CompositeLayer<ZarrVoxelLayerProps> {
       ...style,
       ...this.getSubLayerProps({ id: 'volume' }),
       volume: displayed.volume,
+      ...(this.props.clipBounds && { clipBounds: this.volumeClipBounds(displayed.volume) }),
     });
+  }
+
+  /** Keeps slice positions fixed in the full source extent while the displayed region changes. */
+  private volumeClipBounds(
+    volume: VoxelData,
+  ): readonly [number, number, number, number, number, number] {
+    const bounds = this.props.renderMode !== 'cells' ? this.props.clipBounds : undefined;
+    const geometry = this.state.lifecycle.reader?.geometry;
+
+    if (!bounds || !geometry || !this.current.usesAdaptiveReads) {
+      return bounds ?? [0, 0, 0, 1, 1, 1];
+    }
+
+    return getVolumeRegionClipBounds(bounds, geometry, volume);
   }
 
   private cancelPreparation(): void {

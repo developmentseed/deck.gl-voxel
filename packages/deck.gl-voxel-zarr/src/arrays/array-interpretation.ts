@@ -7,6 +7,7 @@ import {
   root,
   type Array as ZarrArray,
 } from 'zarrita';
+import type { ZarrStore } from '../storage/store-types.js';
 import type { ZarrNode } from './array-selection.js';
 import {
   type Axis,
@@ -29,7 +30,7 @@ export interface DimensionMetadata {
 
 /** Array metadata used by both render modes before reading values. */
 export interface FieldMetadata {
-  readonly array: ZarrArray<DataType>;
+  readonly array: ZarrArray<DataType, ZarrStore>;
   readonly attributes: Attributes;
   readonly dimensions: readonly DimensionMetadata[];
   readonly coordinates: readonly CoordinateMetadata[];
@@ -38,27 +39,35 @@ export interface FieldMetadata {
   readonly level: MultiscaleLevel | undefined;
 }
 
-/** Settings for metadata that is missing from the store. */
+/** Resolution selection and coordinate overrides used while reading array metadata. */
 export interface FieldMetadataOptions {
   /** Roles for plain Zarr in stored dimension order. GeoZarr supplies its own spatial roles. */
   readonly axes?: readonly Axis[];
+
   /** Relative path of a declared GeoZarr resolution level. */
   readonly levelPath?: string;
+
   /**
    * Resolution used when levelPath is absent.
    * @default 'coarsest'
    */
   readonly defaultLevel?: 'finest' | 'coarsest';
+
   /**
    * Stored dimension assigned to Z. Use this when a
    * physical-height array spans several dimensions.
    */
   readonly verticalDimension?: string;
+
   /**
    * Coordinate path relative to the selected array's parent.
    * An absolute path starts at the store root.
    */
   readonly verticalCoordinates?: string;
+
+  /** Physical bounds supplied by the caller replace labels on verticalDimension. */
+  readonly verticalBounds?: readonly (readonly [number, number])[];
+
   /** Overrides the coordinate's positive attribute. Omit to follow the stored direction. */
   readonly verticalPositive?: 'up' | 'down';
   readonly signal?: AbortSignal;
@@ -81,6 +90,10 @@ export async function readFieldMetadata(
   const { signal } = options;
 
   signal?.throwIfAborted();
+
+  if (options.verticalBounds && options.verticalCoordinates) {
+    throw new Error('Use either physical coordinate arrays or explicit vertical bounds.');
+  }
 
   const openOptions = signal ? { signal } : {};
   const attributes = await readGeoZarrAttributes(root(node.store), node, openOptions);
@@ -167,6 +180,14 @@ export async function readFieldMetadata(
   ): Promise<void> => {
     const location = parent.resolve(path);
 
+    if (
+      options.verticalBounds &&
+      options.verticalDimension &&
+      location.path === parent.resolve(options.verticalDimension).path
+    ) {
+      return;
+    }
+
     if (coordinates.some((coordinate) => coordinate.array.path === location.path)) {
       return;
     }
@@ -188,6 +209,7 @@ export async function readFieldMetadata(
     const coordinateNames = readDimensionNames(coordinate);
     const coordinateName =
       coordinateNames[0] ?? location.path.slice(location.path.lastIndexOf('/') + 1);
+
     // A supplied physical-height array replaces the model coordinate for this dimension.
     if (
       !vertical &&
@@ -262,6 +284,7 @@ export async function readFieldMetadata(
       if (name === null) {
         continue;
       }
+
       // GeoZarr already describes XY through its spatial transform.
       if (geoZarr && (roles[index] === 'x' || roles[index] === 'y')) {
         continue;

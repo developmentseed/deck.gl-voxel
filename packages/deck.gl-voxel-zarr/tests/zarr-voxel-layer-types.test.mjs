@@ -61,12 +61,6 @@ new ZarrVoxelLayer({
   // @ts-expect-error Density belongs to volume rendering.
   density: 2,
 });
-new ZarrVoxelLayer({
-  id: 'volume',
-  source: store,
-  // @ts-expect-error Frame preloading is no longer supported.
-  preload: true,
-});
 // @ts-expect-error Cells need their display palette.
 new ZarrVoxelLayer({ id: 'cells', source: reader, renderMode: 'cells' });
 new ZarrVoxelLayer({

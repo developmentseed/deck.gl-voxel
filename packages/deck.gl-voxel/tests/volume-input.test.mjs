@@ -30,3 +30,15 @@ test('invalid sampling and transfer-function inputs fail explicitly', () => {
   assert.throws(() => validateStyle({ transferFunction: new Uint8Array(7) }), /RGBA8/);
   assert.throws(() => validateStyle({ clipBounds: [0.8, 0, 0, 0.2, 1, 1] }), /clipBounds/);
 });
+
+test('volume region clips preserve the full-grid slice position and physical Z interval', async () => {
+  const { getVolumeRegionClipBounds } = await import('../dist/index.js');
+  const full = { dimensions: [100, 100, 20], origin: [0, 0, 0], spacing: [1, 1, -10] };
+  const region = { dimensions: [20, 40, 20], origin: [40, 20, 0], spacing: [1, 1, -10] };
+
+  assert.deepEqual(
+    getVolumeRegionClipBounds([0.5, 0.4, 0.1, 0.8, 0.5, 0.9], full, region),
+    [0.5, 0.5, 0.1, 1, 0.75, 0.9],
+  );
+  assert.deepEqual(getVolumeRegionClipBounds([0, 0, 0, 1, 1, 1], full, region), [0, 0, 0, 1, 1, 1]);
+});
