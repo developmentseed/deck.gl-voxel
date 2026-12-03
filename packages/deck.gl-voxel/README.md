@@ -1,4 +1,4 @@
-`deck.gl-voxel` renders translucent volumes and isosurfaces by ray marching or opaque cells with stock deck.gl meshes.
+A deck.gl layer for rendering 3D gridded data as translucent volumes, isosurfaces or opaque cells.
 
 ```ts
 import { VoxelLayer } from 'deck.gl-voxel';
