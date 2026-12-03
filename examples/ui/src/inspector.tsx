@@ -1,4 +1,5 @@
-import type { VoxelDebugState } from 'deck.gl-voxel-zarr';
+import type { VoxelDebugChunk, VoxelDebugState } from 'deck.gl-voxel-zarr';
+import { XIcon } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import { CAMERA_COLORS, drawCameraOverview } from './camera-drawing.js';
 import { CHUNK_COLORS, drawChunkOutlines } from './chunk-drawing.js';
@@ -7,10 +8,15 @@ import { Card, CardContent, CardHeader, CardTitle } from './components/card.js';
 import { Checkbox } from './components/checkbox.js';
 import { Label } from './components/label.js';
 import { NativeSelect, NativeSelectOption } from './components/native-select.js';
-import { Separator } from './components/separator.js';
 import type { ChunkInspectorView } from './types.js';
 
-/** Borrowed example view and callbacks for the shared chunk inspector. */
+const BYTES_PER_MIB = 1024 * 1024;
+
+// Readers can finish chunks without moving the camera. Check ten times a second
+// so those changes reach the panel without forcing a redraw on every frame.
+const DIAGNOSTIC_POLL_INTERVAL_MS = 100;
+
+/** Camera and reader access supplied by the example. The inspector does not own either. */
 export interface ChunkInspectorProps {
   readonly view: ChunkInspectorView;
   readonly onClose: () => void;
@@ -22,9 +28,31 @@ export interface ChunkInspectorProps {
 }
 
 function signature(state: VoxelDebugState | undefined): string {
-  return state
-    ? `${state.frameIndex}:${state.volumeToClip.join(',')}:${state.cacheBytes}:${state.maxCacheBytes}:${state.reusedView}:${state.chunks.map((chunk) => `${chunk.id}:${chunk.status}:${chunk.priority.toFixed(3)}`).join(';')}`
-    : '';
+  if (!state) {
+    return '';
+  }
+
+  const chunks = state.chunks.map((chunk) =>
+    [
+      chunk.id,
+      chunk.status,
+      chunk.selected,
+      chunk.empty,
+      chunk.details,
+      chunk.priority,
+      ...chunk.min,
+      ...chunk.max,
+    ].join(':'),
+  );
+
+  return [
+    state.frameIndex,
+    state.volumeToClip.join(','),
+    state.cacheBytes,
+    state.maxCacheBytes,
+    state.reusedView,
+    chunks.join(';'),
+  ].join(':');
 }
 
 /** Options depend only on IDs, so camera priorities and loading statuses can reuse their elements. */
@@ -63,22 +91,28 @@ export const ChunkInspector = memo(function ChunkInspector({
   const overview = useRef<HTMLCanvasElement>(null);
   const latest = useRef<VoxelDebugState>(undefined);
   const previous = useRef('');
+
   useEffect(() => {
     let drawRequest: number | undefined;
+
     const draw = (): void => {
       drawRequest = undefined;
+
       const snapshot = latest.current;
       const selection = snapshot?.chunks.some((chunk) => chunk.id === selected) ? selected : '';
       const matrix = snapshot ? view.getVolumeToClip(snapshot.geometry) : undefined;
+
       setSelectionPending(
         Boolean(snapshot && matrix?.some((value, index) => value !== snapshot.volumeToClip[index])),
       );
+
       if (canvas.current) {
         drawChunkOutlines(canvas.current, snapshot, matrix, view.getViewport(), {
           outlines,
           selected: selection,
         });
       }
+
       if (overview.current) {
         drawCameraOverview(
           overview.current,
@@ -90,18 +124,24 @@ export const ChunkInspector = memo(function ChunkInspector({
         );
       }
     };
+
     const schedule = (): void => {
       drawRequest ??= requestAnimationFrame(draw);
     };
+
     const poll = (): void => {
       if (!frozen) {
         const reader = view.getReader();
         const unsupported = Boolean(reader && !reader.getDebugState);
+
         latest.current = reader?.getDebugState?.();
+
         if (selected && !latest.current?.chunks.some((chunk) => chunk.id === selected)) {
           setSelected('');
         }
+
         const next = `${unsupported}:${signature(latest.current)}`;
+
         if (next !== previous.current) {
           previous.current = next;
           setState(latest.current);
@@ -110,24 +150,40 @@ export const ChunkInspector = memo(function ChunkInspector({
         }
       }
     };
+
     poll();
     schedule();
-    const timer = setInterval(poll, 100);
+
+    const timer = setInterval(poll, DIAGNOSTIC_POLL_INTERVAL_MS);
     const unsubscribe = view.subscribe(schedule);
     window.addEventListener('resize', schedule);
+
     return () => {
       clearInterval(timer);
       unsubscribe();
       window.removeEventListener('resize', schedule);
+
       if (drawRequest !== undefined) {
         cancelAnimationFrame(drawRequest);
       }
     };
   }, [view, outlines, frozen, selected, cameraMode]);
+
   const chunks = state?.chunks ?? [];
   const selectedChunk = chunks.find((chunk) => chunk.id === selected);
-  const count = (status: string) => chunks.filter((chunk) => chunk.status === status).length;
+  const count = (status: VoxelDebugChunk['status']) =>
+    chunks.filter((chunk) => chunk.status === status).length;
   const selectedCount = chunks.filter((chunk) => chunk.selected).length;
+  let selectedDescription = selectedChunk?.status ?? '';
+
+  if (selectedChunk?.selected) {
+    selectedDescription += `, priority ${selectedChunk.priority.toFixed(2)}`;
+  }
+
+  if (selectedChunk?.details) {
+    selectedDescription += `. ${selectedChunk.details}`;
+  }
+
   return (
     <>
       <canvas
@@ -143,29 +199,36 @@ export const ChunkInspector = memo(function ChunkInspector({
         data-loading={count('loading')}
         data-queued={count('queued')}
         data-cached={count('cached')}
-        className="fixed top-4 right-4 z-30 max-h-[calc(100dvh-2rem)] w-80 max-w-[calc(100vw-2rem)] gap-3 overflow-y-auto py-3"
+        className="fixed top-4 right-4 z-30 grid max-h-[calc(100dvh-2rem)] w-96 max-w-[calc(100vw-2rem)] grid-rows-[auto_minmax(0,1fr)] gap-2 rounded-xl bg-card/80 py-3 backdrop-blur-xl"
         role="complementary"
         aria-labelledby="inspector-title"
       >
-        <CardHeader className="flex flex-row items-center justify-between gap-2 border-b px-3 [.border-b]:pb-3">
+        <CardHeader className="flex shrink-0 flex-row items-center justify-between gap-3 px-5">
           <CardTitle className="text-sm">
             <h2 id="inspector-title">Chunk inspector</h2>
           </CardTitle>
-          <Button variant="ghost" size="xs" onClick={onClose} aria-label="Close chunk inspector">
-            Close
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="pointer-coarse:min-h-12 pointer-coarse:min-w-12"
+            onClick={onClose}
+            aria-label="Close chunk inspector"
+          >
+            <XIcon aria-hidden="true" />
           </Button>
         </CardHeader>
-        <CardContent className="grid gap-3 px-3 text-sm">
-          <figure className="grid gap-2">
+        <CardContent className="grid min-h-0 grid-rows-[minmax(0,1fr)_auto_auto_auto] gap-3 px-5 text-sm">
+          <figure className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)_auto] gap-2">
             <div className="flex items-center justify-between">
-              <h3 className="text-xs font-medium">Camera</h3>
-              <fieldset aria-label="Camera overview" className="inline-flex border">
+              <h3 className="text-sm font-medium">Camera</h3>
+              <fieldset className="inline-flex gap-1">
+                <legend className="sr-only">Camera overview</legend>
                 {(['2d', '3d'] as const).map((mode) => (
                   <Button
                     key={mode}
-                    variant={cameraMode === mode ? 'secondary' : 'ghost'}
-                    size="xs"
-                    className="rounded-none"
+                    variant={cameraMode === mode ? 'default' : 'ghost'}
+                    size="sm"
+                    className="tabular-nums pointer-coarse:min-h-12"
                     aria-label={`${mode.toUpperCase()} camera view`}
                     aria-pressed={cameraMode === mode}
                     onClick={() => setCameraMode(mode)}
@@ -175,6 +238,7 @@ export const ChunkInspector = memo(function ChunkInspector({
                 ))}
               </fieldset>
             </div>
+            {/* Shrink the preview on shorter screens so the controls stay visible without scrolling. */}
             <canvas
               ref={overview}
               id="chunk-overview"
@@ -186,9 +250,9 @@ export const ChunkInspector = memo(function ChunkInspector({
                   ? '3D view of the camera and the volume entry and exit surfaces'
                   : 'Top view of the camera and the volume extent inside its view'
               }
-              className="aspect-[4/3] w-full bg-neutral-50"
+              className="h-full max-h-48 min-h-16 w-full rounded-md bg-muted/40"
             />
-            <figcaption className="grid gap-2 text-xs text-muted-foreground">
+            <figcaption className="grid gap-1 text-xs text-muted-foreground">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                 <span className="w-10 shrink-0 font-medium text-foreground">View</span>
                 {cameraMode === '3d' ? (
@@ -255,52 +319,54 @@ export const ChunkInspector = memo(function ChunkInspector({
               </div>
             </figcaption>
           </figure>
-          <Separator />
-          <div className="flex h-4 items-center justify-between gap-2 text-xs">
-            <h3 className="font-medium">Data</h3>
-            <p role="status" className="min-w-0 truncate leading-4 text-muted-foreground">
-              {state && frozen
-                ? 'Chunk selection frozen'
-                : state && selectionPending
-                  ? 'Updating chunk selection…'
-                  : state?.reusedView
-                    ? 'Reused assembled view'
-                    : ''}
-            </p>
+          <div className="grid gap-2">
+            <div className="flex h-4 items-center justify-between gap-2 text-xs">
+              <h3 className="text-sm font-medium">Data</h3>
+              <p role="status" className="min-w-0 truncate leading-4 text-muted-foreground">
+                {state && frozen
+                  ? 'Chunk selection frozen'
+                  : state && selectionPending
+                    ? 'Updating chunk selection…'
+                    : state?.reusedView
+                      ? 'Reused assembled view'
+                      : ''}
+              </p>
+            </div>
+            <div>
+              {state ? (
+                <dl
+                  id="debug-counters"
+                  className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs tabular-nums"
+                >
+                  <dt className="text-muted-foreground">Selected chunks</dt>
+                  <dd className="text-right">
+                    {selectedCount} / {chunks.length}
+                  </dd>
+                  <dt className="text-muted-foreground">Loading / queued</dt>
+                  <dd className="text-right">
+                    {count('loading')} / {count('queued')}
+                  </dd>
+                  <dt className="text-muted-foreground">Ready / reused</dt>
+                  <dd className="text-right">
+                    {count('ready')} / {count('cached')}
+                  </dd>
+                  <dt className="text-muted-foreground">CPU cache</dt>
+                  <dd className="text-right">
+                    {(state.cacheBytes / BYTES_PER_MIB).toFixed(1)} /{' '}
+                    {(state.maxCacheBytes / BYTES_PER_MIB).toFixed(0)} MiB
+                  </dd>
+                </dl>
+              ) : (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {unsupportedReader
+                    ? 'This reader does not expose chunk diagnostics'
+                    : 'Waiting for chunks'}
+                </p>
+              )}
+            </div>
           </div>
-          {state ? (
-            <dl
-              id="debug-counters"
-              className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-xs tabular-nums"
-            >
-              <dt className="text-muted-foreground">Selected chunks</dt>
-              <dd className="text-right">
-                {selectedCount} / {chunks.length}
-              </dd>
-              <dt className="text-muted-foreground">Loading / queued</dt>
-              <dd className="text-right">
-                {count('loading')} / {count('queued')}
-              </dd>
-              <dt className="text-muted-foreground">Ready / reused</dt>
-              <dd className="text-right">
-                {count('ready')} / {count('cached')}
-              </dd>
-              <dt className="text-muted-foreground">CPU cache</dt>
-              <dd className="text-right">
-                {(state.cacheBytes / 1048576).toFixed(1)} /{' '}
-                {(state.maxCacheBytes / 1048576).toFixed(0)} MB
-              </dd>
-            </dl>
-          ) : (
-            <p role="status" className="text-xs text-muted-foreground">
-              {unsupportedReader
-                ? 'This reader does not expose chunk diagnostics'
-                : 'Waiting for chunks'}
-            </p>
-          )}
-          <Separator />
           <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-            <Label className="text-xs">
+            <Label>
               <Checkbox
                 id="debug-outlines"
                 checked={outlines}
@@ -308,16 +374,17 @@ export const ChunkInspector = memo(function ChunkInspector({
               />
               Outlines
             </Label>
-            <Label className="text-xs">
+            <Label>
               <Checkbox
                 id="debug-freeze"
+                aria-label="Freeze inspector"
                 checked={frozen}
                 onCheckedChange={(value) => setFrozen(value === true)}
               />
-              Freeze inspector
+              Freeze
             </Label>
             {slowRequests ? (
-              <Label className="text-xs">
+              <Label>
                 <Checkbox
                   id="debug-slow"
                   checked={slowRequests.enabled}
@@ -327,39 +394,40 @@ export const ChunkInspector = memo(function ChunkInspector({
               </Label>
             ) : null}
           </div>
-          {state ? (
-            <div className="grid gap-2 [&_[data-slot=native-select-wrapper]]:w-full">
-              <Label htmlFor="debug-chunk" className="text-xs">
-                Chunk
-              </Label>
+          <div className="grid gap-2 [&_[data-slot=native-select-wrapper]]:w-full">
+            <Label htmlFor="debug-chunk">Chunk</Label>
+            <div className="flex items-center gap-2 [&_[data-slot=native-select-wrapper]]:min-w-0 [&_[data-slot=native-select-wrapper]]:flex-1">
               <NativeSelect
                 id="debug-chunk"
+                disabled={!state}
                 value={selectedChunk ? selected : ''}
                 onChange={(event) => setSelected(event.target.value)}
               >
                 <NativeSelectOption value="">All chunks</NativeSelectOption>
                 <ChunkOptions chunks={chunks} />
               </NativeSelect>
-              {selectedChunk ? (
-                <p id="debug-details" className="text-xs text-muted-foreground">
-                  {selectedChunk.status}
-                  {selectedChunk.selected ? `, priority ${selectedChunk.priority.toFixed(2)}` : ''}
-                  {selectedChunk.details ? `. ${selectedChunk.details}` : ''}
-                </p>
+              {onReload ? (
+                <Button
+                  id="debug-reload"
+                  variant="outline"
+                  className="pointer-coarse:min-h-12"
+                  aria-label="Clear cache and reload"
+                  onClick={onReload}
+                >
+                  Clear cache
+                </Button>
               ) : null}
             </div>
-          ) : null}
-          {onReload ? (
-            <Button
-              id="debug-reload"
-              variant="outline"
-              size="sm"
-              className="shadow-none"
-              onClick={onReload}
-            >
-              Clear cache and reload
-            </Button>
-          ) : null}
+            {selectedChunk ? (
+              <p
+                id="debug-details"
+                className="truncate text-xs text-muted-foreground"
+                title={selectedDescription}
+              >
+                {selectedDescription}
+              </p>
+            ) : null}
+          </div>
         </CardContent>
       </Card>
     </>

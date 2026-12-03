@@ -11,7 +11,7 @@
       "path": "./examples/ui"
     },
     {
-      "path": "./examples/maplibre"
+      "path": "./examples/weather-explorer"
     }
   ]
 }

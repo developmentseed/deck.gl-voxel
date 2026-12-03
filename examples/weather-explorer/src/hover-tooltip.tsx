@@ -8,15 +8,22 @@ const POINTER_GAP = 12;
 /** Measures the rendered readout before paint so wrapping and dataset labels cannot push it offscreen. */
 export function HoverTooltip({ sample }: { readonly sample: HoverSample }) {
   const tooltip = useRef<HTMLDivElement>(null);
+
   useLayoutEffect(() => {
     const element = tooltip.current;
+
     if (!element) {
       return;
     }
+
     const { width, height } = element.getBoundingClientRect();
-    element.style.left = `${Math.max(VIEWPORT_PADDING, Math.min(sample.x + POINTER_GAP, window.innerWidth - width - VIEWPORT_PADDING))}px`;
-    element.style.top = `${Math.max(VIEWPORT_PADDING, Math.min(sample.y + POINTER_GAP, window.innerHeight - height - VIEWPORT_PADDING))}px`;
+    const left = Math.min(sample.x + POINTER_GAP, window.innerWidth - width - VIEWPORT_PADDING);
+    const top = Math.min(sample.y + POINTER_GAP, window.innerHeight - height - VIEWPORT_PADDING);
+
+    element.style.left = `${Math.max(VIEWPORT_PADDING, left)}px`;
+    element.style.top = `${Math.max(VIEWPORT_PADDING, top)}px`;
   }, [sample]);
+
   return (
     <Card
       ref={tooltip}

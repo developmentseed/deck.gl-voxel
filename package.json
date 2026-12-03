@@ -11,7 +11,7 @@
   },
   "scripts": {
     "prepare": "lefthook install",
-    "dev:maplibre": "pnpm build && pnpm --filter voxel-maplibre-example dev",
+    "dev:weather-explorer": "pnpm build && pnpm --filter voxel-weather-explorer-example dev",
     "test": "pnpm build && node --test packages/*/tests/*.test.mjs examples/ui/tests/*.test.mjs",
     "test:browser": "pnpm build && node tests/browser.mjs",
     "build": "tsc --build",

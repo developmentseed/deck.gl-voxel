@@ -30,7 +30,7 @@ jobs:
           - name: Unit tests
             command: pnpm test
           - name: Example build
-            command: pnpm build && pnpm --filter voxel-maplibre-example build
+            command: pnpm build && pnpm --filter voxel-weather-explorer-example build
     steps:
       - uses: actions/checkout@v7
         with:
