@@ -9,6 +9,7 @@ const layer = new ZarrVoxelLayer({
   source: 'https://example.com/volume.zarr/',
   sourceOptions: {
     field: 'fraction_of_cloud_cover',
+    adaptive: true,
     verticalDimension: 'height',
     verticalCoordinates: 'height',
   },

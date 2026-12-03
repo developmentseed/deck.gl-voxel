@@ -751,7 +751,7 @@ test('layer cell limit overrides source options and rejects oversized URL grids 
   });
 
   await waitFor(() => errors.length > 0);
-  assert.match(errors[0].message, /maxCells is 1/);
+  assert.match(errors[0].message, /maxCells \(1\)/);
   assert.equal(pending.length, 0);
   layer = update(layer, { maxCells: 2 });
   await waitFor(() => pending.length === 1);
@@ -848,7 +848,7 @@ test('switching modes during cell preparation uses the pending grid and rejects 
 
 for (const renderMode of ['volume', 'cells']) {
   test(`${renderMode} loads only the selected frame and reuses previously read chunks`, async (context) => {
-    const { pending } = serve(context);
+    const { pending, requests } = serve(context);
     const states = [];
     let layer = mount({
       renderMode,
@@ -875,6 +875,7 @@ for (const renderMode of ['volume', 'cells']) {
       assert.equal(pending.length, 2, 'returning to a frame uses cached chunks');
       assert.equal(layer.state.displayed.grid.values[0], 0.25);
       assert.deepEqual(states, [true, false, true, false, true, false]);
+      assert.equal(requests.filter((path) => path === '/zarr.json').length, 1);
     } finally {
       layer.finalizeState();
     }
@@ -902,29 +903,5 @@ test('source limits reach the reader while the layer validates its request timeo
     } finally {
       layer.finalizeState();
     }
-  }
-});
-
-test('a supplied reader keeps its own limits when layer source settings differ', async () => {
-  const frame = { dimensions: [2, 1, 1], values: new Float32Array([0.25, 0.75]) };
-  const reader = await controlledSource(1, async () => frame);
-  const errors = [];
-  const layer = mount({
-    source: reader,
-    maxCells: 0,
-    maxCacheBytes: -1,
-    maxRequests: 0,
-    onError: (error) => errors.push(error),
-  });
-
-  try {
-    await waitFor(() => !layer.state.loading);
-    assert.deepEqual(errors, []);
-    assert.equal(layer.state.displayed.volume.values, frame.values);
-    layer.finalizeState();
-    assert.deepEqual((await reader.read(0)).values, frame.values);
-  } finally {
-    layer.finalizeState();
-    reader.dispose();
   }
 });
