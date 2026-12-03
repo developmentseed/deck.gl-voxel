@@ -1,8 +1,13 @@
 import type { Vector3 } from 'deck.gl-voxel';
-import type { FieldMetadata } from './arrays/array-interpretation.js';
+import type { FieldMetadata, FieldMetadataOptions } from './arrays/array-interpretation.js';
+import { readFieldLevels } from './arrays/array-levels.js';
 import type { Axis } from './arrays/coordinate-metadata.js';
 import { SourceChunkCache } from './chunks/source-chunk-cache.js';
-import { readGridGeometry, validateGridSelection } from './grid-preparation/grid-geometry.js';
+import {
+  getGridDimensions,
+  readGridGeometry,
+  validateGridSelection,
+} from './grid-preparation/grid-geometry.js';
 import type {
   GridRegion,
   GridVerticalAxis,
@@ -11,6 +16,20 @@ import type {
 } from './grid-preparation/grid-types.js';
 import { prepareFieldGrid } from './grid-preparation/prepare-grid.js';
 import type { ZarrStorageOptions } from './storage/store-types.js';
+
+/**
+ * Keep up to 64 MiB of decoded source chunks per reader by default. This budget
+ * excludes prepared grids and pending decoding and GPU resources. It is an
+ * application default and callers can choose a different maxCacheBytes value.
+ */
+export const DEFAULT_MAX_CACHE_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Start at most six source chunk loads at once by default. This small batch
+ * limits simultaneous decoding and requests while allowing network overlap.
+ * It is a tuning choice rather than a server or Zarr requirement.
+ */
+export const DEFAULT_MAX_REQUESTS = 6;
 
 /** Describes how to place a plain Zarr array in 3D. */
 export interface ZarrGridLayout {
@@ -38,8 +57,17 @@ export interface ZarrGridLayout {
   readonly crs?: 'EPSG:4326' | 'EPSG:3857';
 }
 
-/** Selects a Zarr array or a supported GeoZarr multiscale group and configures bounded reads. */
+/** Selects a Zarr array or a supported GeoZarr multiscale group and configures reads of selected regions. */
 export interface ZarrGridReaderOptions {
+  /**
+   * Selects resolution and a smaller source region for camera reads.
+   * Explicit regions constrain navigation. A levelPath keeps that stored resolution.
+   * Navigation bounds are initialized from frame zero. Supply a shared vertical
+   * output axis when physical heights change between frames.
+   * @default false
+   */
+  readonly adaptive?: boolean;
+
   /**
    * Chooses the storage type when the input is a URL.
    * For Icechunk this also chooses which repository snapshot to open.
@@ -99,14 +127,15 @@ export interface ZarrGridReaderOptions {
   readonly fetch?: (request: Request) => Promise<Response>;
 
   /**
-   * Byte limit for cached decoded chunks
-   * Displayed grids and pending decoding are outside this limit
+   * Byte limit for cached decoded chunks. Zero disables the chunk cache.
+   * A chunk larger than this budget can still be read but is not saved in the cache.
+   * Displayed grids and pending decoding are outside this limit.
    * @default 67108864
    */
   readonly maxCacheBytes?: number;
 
   /**
-   * Maximum number of chunk reads running at once across this reader's views
+   * Maximum number of chunk reads running at once across this reader's views.
    * @default 6
    */
   readonly maxRequests?: number;
@@ -114,11 +143,20 @@ export interface ZarrGridReaderOptions {
   /** Cancels opening metadata and coordinates. Later grid reads accept their own signal. */
   readonly signal?: AbortSignal;
 
-  /** Bounded native indices to prepare. Omit for the full spatial extent. */
+  /**
+   * Native indices to prepare in the selected resolution. Omit for its full extent.
+   * Adaptive reads keep this region as their navigation extent.
+   */
   readonly region?: GridRegion;
 
   /**
-   * Regular physical heights for volume sampling. Cells can omit this to retain native intervals.
+   * Two positive-up meter endpoints per native Z cell when the store has no physical coordinate array.
+   * Supports unequal intervals for plain Zarr and GeoZarr. Regular output sampling is set with vertical.
+   */
+  readonly verticalBounds?: readonly (readonly [number, number])[];
+
+  /**
+   * Regular physical heights for volume sampling. Cells can omit this to keep native intervals.
    */
   readonly vertical?: GridVerticalAxis;
 
@@ -135,7 +173,16 @@ export type GridReadOptions = Pick<
   'signal' | 'onProgress' | 'priority' | 'readRegions'
 > & {
   /**
-   * Overrides fixed non-spatial indices without reopening
+   * Native indices in the selected resolution. Omit to use the configured region
+   * or the full extent of that resolution when no region is configured.
+   */
+  readonly region?: GridRegion;
+
+  /** Index in {@link GridReader.getLevels}. Omit to use the array selected during opening. */
+  readonly levelIndex?: number;
+
+  /**
+   * Changes fixed indices for dimensions other than X/Y/Z without reopening
    * metadata. Time is supplied by frameIndex.
    */
   readonly selection?: Readonly<Record<number, number>>;
@@ -150,6 +197,7 @@ export class GridReader {
   /** Shared decoded chunks. Release them through this reader's dispose method. */
   readonly cache: SourceChunkCache;
   private readonly lifetime = new AbortController();
+  private levels: Promise<readonly FieldMetadata[]> | undefined;
 
   constructor(
     readonly field: FieldMetadata,
@@ -176,13 +224,16 @@ export class GridReader {
         },
       }),
       ...(options.vertical && { vertical: { ...options.vertical } }),
+      ...(options.verticalBounds && {
+        verticalBounds: options.verticalBounds.map((pair) => [pair[0], pair[1]]),
+      }),
       ...(options.fixedDimensionIndices && {
         fixedDimensionIndices: { ...options.fixedDimensionIndices },
       }),
     };
     this.cache = new SourceChunkCache({
-      maxBytes: options.maxCacheBytes ?? 64 * 1024 * 1024,
-      maxRequests: options.maxRequests ?? 6,
+      maxBytes: options.maxCacheBytes ?? DEFAULT_MAX_CACHE_BYTES,
+      maxRequests: options.maxRequests ?? DEFAULT_MAX_REQUESTS,
     });
   }
 
@@ -193,7 +244,74 @@ export class GridReader {
     this.lifetime.signal.throwIfAborted();
     options.signal?.throwIfAborted();
 
-    return prepareFieldGrid(this.field, this.prepareOptions(frameIndex, options));
+    const field = await this.readField(options.levelIndex, options.signal);
+
+    return prepareFieldGrid(field, this.prepareOptions(field, frameIndex, options));
+  }
+
+  /**
+   * Opens declared resolution metadata from finest to coarsest without reading scalar chunks.
+   * Treat the shared metadata as read-only. Cancelling stops this caller's wait.
+   * Disposing the source also cancels shared metadata reads.
+   * A configured levelPath restricts this list to that resolution.
+   */
+  async getLevels(signal?: AbortSignal): Promise<readonly FieldMetadata[]> {
+    this.lifetime.signal.throwIfAborted();
+    signal?.throwIfAborted();
+
+    this.levels ??= readFieldLevels(this.field, {
+      ...fieldMetadataOptions(this.options),
+      signal: this.lifetime.signal,
+    }).catch((error: unknown) => {
+      this.levels = undefined;
+      throw error;
+    });
+
+    // Cache the shared opening promise so overlapping views open each resolution
+    // only once. A failed open clears it above so a later read can retry.
+    const pending = this.levels;
+
+    if (!signal) {
+      return pending;
+    }
+
+    // Cancelling one view must not cancel metadata needed by another view of this source.
+    return new Promise((resolve, reject) => {
+      const abort = (): void => {
+        signal.removeEventListener('abort', abort);
+        reject(signal.reason);
+      };
+
+      signal.addEventListener('abort', abort, { once: true });
+      pending.then(
+        (levels) => {
+          signal.removeEventListener('abort', abort);
+          resolve(levels);
+        },
+        (error: unknown) => {
+          signal.removeEventListener('abort', abort);
+          reject(error);
+        },
+      );
+
+      if (signal.aborted) {
+        abort();
+      }
+    });
+  }
+
+  private async readField(levelIndex?: number, signal?: AbortSignal): Promise<FieldMetadata> {
+    if (levelIndex === undefined) {
+      return this.field;
+    }
+
+    const field = (await this.getLevels(signal))[levelIndex];
+
+    if (!Number.isSafeInteger(levelIndex) || !field) {
+      throw new Error('Resolution index is outside the field levels.');
+    }
+
+    return field;
   }
 
   /**
@@ -232,20 +350,43 @@ export class GridReader {
    * Reads physical coordinates for the configured region and time index.
    * Uses the shared source cache without allocating scalar grids or reading scalar chunks.
    * The returned coordinate arrays belong to the caller.
+   * Set useOutputVertical for navigation bounds when an explicit vertical grid is configured.
+   * This skips per-column height reads. Shared axes and stored intervals are still read.
+   * Sample preparation always uses source heights.
    * @throws If the time index is outside the field or the coordinates are unsupported.
    */
-  async describe(frameIndex = 0, signal?: AbortSignal) {
-    return readGridGeometry(this.field, this.prepareOptions(frameIndex, signal ? { signal } : {}));
+  async describe(
+    frameIndex = 0,
+    signal?: AbortSignal,
+    options: Pick<GridReadOptions, 'region' | 'levelIndex'> & {
+      readonly useOutputVertical?: boolean;
+    } = {},
+  ) {
+    const field = await this.readField(options.levelIndex, signal);
+
+    return readGridGeometry(
+      field,
+      this.prepareOptions(field, frameIndex, { ...options, ...(signal && { signal }) }),
+      options.useOutputVertical,
+    );
   }
 
-  private prepareOptions(frameIndex: number, options: GridReadOptions): PrepareGridOptions {
+  private prepareOptions(
+    field: FieldMetadata,
+    frameIndex: number,
+    options: GridReadOptions,
+  ): PrepareGridOptions {
+    // Region indices belong to the chosen resolution. Its full dimensions can
+    // differ from the array opened initially so derive the default from field.
     return {
       ...options,
       cache: this.cache,
-      region: this.options.region ?? { start: [0, 0, 0], end: this.dimensions },
+      region: options.region ??
+        this.options.region ?? { start: [0, 0, 0], end: getGridDimensions(field) },
       selection: this.resolveSelection(frameIndex, options.selection),
       ...(this.options.layout && { placement: this.options.layout }),
       ...(this.options.vertical && { vertical: this.options.vertical }),
+      ...(this.options.verticalBounds && { verticalBounds: this.options.verticalBounds }),
       ...(this.options.maxCells !== undefined && { maxCells: this.options.maxCells }),
       ...(this.options.maxBytes !== undefined && { maxBytes: this.options.maxBytes }),
       signal: options.signal
@@ -258,5 +399,20 @@ export class GridReader {
   dispose(): void {
     this.lifetime.abort(new Error('The Zarr grid reader has been disposed.'));
     this.cache.dispose();
+    this.levels = undefined;
   }
+}
+
+/** Keeps coordinate overrides identical when opening the first array and its other resolutions. */
+export function fieldMetadataOptions(options: ZarrGridReaderOptions): FieldMetadataOptions {
+  return {
+    ...(options.layout && { axes: options.layout.axes }),
+    ...(options.levelPath !== undefined && { levelPath: options.levelPath }),
+    ...(options.verticalDimension && { verticalDimension: options.verticalDimension }),
+    ...(options.verticalCoordinates && {
+      verticalCoordinates: `/${options.verticalCoordinates.replace(/^\/+/, '')}`,
+    }),
+    ...(options.verticalPositive && { verticalPositive: options.verticalPositive }),
+    ...(options.verticalBounds && { verticalBounds: options.verticalBounds }),
+  };
 }

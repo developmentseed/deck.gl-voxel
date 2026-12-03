@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { lngLatToWorld } from '@math.gl/web-mercator';
 import { openZarrGridReader, openZarrGridViewReader } from '../dist/index.js';
 import { readVolumeFrame } from './fixtures/read-volume.mjs';
 
@@ -135,7 +136,7 @@ for (const version of [2, 3]) {
     );
     await assert.rejects(
       openZarrGridViewReader(storeUrl, { field: 'grid', layout, maxCells: 5 }),
-      /maxCells is 5/,
+      /maxCells \(5\)/,
     );
 
     const reader = await openZarrGridViewReader(storeUrl, { field: 'grid', layout });
@@ -204,7 +205,7 @@ test('detects GeoZarr projection inherited from a parent and applies the array a
   const frame = await readVolumeFrame(reader, 0);
 
   assert.deepEqual(frame.dimensions, [2, 2, 2]);
-  assert.ok(Math.abs(frame.origin[0] - ((180 - 1) * 512) / 360) < 1e-8);
+  assert.ok(Math.abs(frame.origin[0] - lngLatToWorld([-1, 1])[0]) < 1e-8);
   assert.ok(frame.spacing[2] < 0);
   assert.deepEqual([...frame.values].map(Math.round), [30, 40, 10, 20, 70, 80, 50, 60]);
 

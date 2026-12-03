@@ -4,10 +4,11 @@ import { openZarrField } from './arrays/array-selection.js';
 import {
   getGridDimensions,
   getGridLimits,
+  validateGridRegion,
   validateGridSelection,
 } from './grid-preparation/grid-geometry.js';
 import type { ZarrGridReaderOptions } from './grid-reader.js';
-import { GridReader } from './grid-reader.js';
+import { fieldMetadataOptions, GridReader } from './grid-reader.js';
 import { openZarrStore } from './storage/open-store.js';
 import type { ZarrStoreInput } from './storage/store-types.js';
 
@@ -24,7 +25,8 @@ export async function openZarrGridReader(
   options: ZarrGridReaderOptions = {},
 ): Promise<GridReader> {
   const { field, layout, signal } = options;
-  const { maxCells } = getGridLimits(options);
+
+  getGridLimits(options);
 
   const store = await openZarrStore(input, {
     ...(options.fetch && { fetch: options.fetch }),
@@ -32,19 +34,15 @@ export async function openZarrGridReader(
     ...(signal && { signal }),
   });
   const openOptions = signal ? { signal } : {};
+  // Let Zarrita combine nearby HTTP byte ranges for stores opened from URLs.
+  // Caller-opened stores keep their own read policy and extensions.
   const node = await openZarrField(typeof input === 'string' ? withRangeCoalescing(store) : store, {
     ...openOptions,
     ...(field !== undefined && { field }),
   });
   const fieldMetadata = await readFieldMetadata(node, {
+    ...fieldMetadataOptions(options),
     ...openOptions,
-    ...(layout && { axes: layout.axes }),
-    ...(options.levelPath !== undefined && { levelPath: options.levelPath }),
-    ...(options.verticalDimension && { verticalDimension: options.verticalDimension }),
-    ...(options.verticalCoordinates && {
-      verticalCoordinates: `/${options.verticalCoordinates.replace(/^\/+/, '')}`,
-    }),
-    ...(options.verticalPositive && { verticalPositive: options.verticalPositive }),
   });
   const { array, geoZarr } = fieldMetadata;
 
@@ -65,6 +63,11 @@ export async function openZarrGridReader(
   }
 
   const dimensions = getGridDimensions(fieldMetadata);
+
+  if (options.region) {
+    validateGridRegion(options.region, dimensions);
+  }
+
   const time = fieldMetadata.dimensions.findIndex((dimension) => dimension.role === 'time');
   const frameCount = time === -1 ? 1 : (fieldMetadata.dimensions[time]?.size ?? 1);
   const fixedSelection = options.fixedDimensionIndices ?? {};
@@ -74,12 +77,6 @@ export async function openZarrGridReader(
   }
 
   validateGridSelection(fieldMetadata, { ...fixedSelection, ...(time !== -1 && { [time]: 0 }) });
-
-  const cells = dimensions.reduce((count, size) => count * size, 1);
-
-  if (!options.region && (!Number.isSafeInteger(cells) || cells > maxCells)) {
-    throw new Error(`Zarr frame requires ${cells} cells; maxCells is ${maxCells}.`);
-  }
 
   return new GridReader(fieldMetadata, dimensions, frameCount, options);
 }
