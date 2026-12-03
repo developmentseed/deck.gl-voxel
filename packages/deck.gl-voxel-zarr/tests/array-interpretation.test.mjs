@@ -599,3 +599,55 @@ test('coordinate metadata cancellation reaches the request and keeps its reason'
   controller.abort(reason);
   await rejected;
 });
+
+test('GeoZarr physical interval overrides skip string depth labels and retain the stored map placement', async () => {
+  const data = await fixture({
+    values: array([2, 2, 2], ['depth_interval', 'y', 'x']),
+    depth_interval: array(
+      [2],
+      ['depth_interval'],
+      {},
+      { name: 'fixed_length_utf32', configuration: { length_bytes: 28 } },
+    ),
+  });
+
+  data.files.set(
+    '/zarr.json',
+    encode(
+      group({
+        'proj:epsg': 4326,
+        'spatial:dimensions': ['y', 'x'],
+        'spatial:shape': [2, 2],
+        'spatial:transform': [1, 0, -10, 0, -1, 50],
+      }),
+    ),
+  );
+
+  const metadata = await readFieldMetadata(await data.field('values'), {
+    verticalDimension: 'depth_interval',
+    verticalBounds: [
+      [0, -0.05],
+      [-0.05, -0.15],
+    ],
+  });
+
+  assert.equal(metadata.geoZarr.crs.code, 'EPSG:4326');
+  assert.deepEqual(metadata.level.affine, [1, 0, -10, 0, -1, 50]);
+  assert.deepEqual(
+    metadata.dimensions.map((dimension) => dimension.role),
+    ['z', 'y', 'x'],
+  );
+  assert.equal(data.reads.includes('/depth_interval/zarr.json'), false);
+
+  await assert.rejects(
+    readFieldMetadata(await data.field('values'), {
+      verticalDimension: 'depth_interval',
+      verticalCoordinates: 'depth_interval',
+      verticalBounds: [
+        [0, -0.05],
+        [-0.05, -0.15],
+      ],
+    }),
+    /either physical coordinate arrays or explicit vertical bounds/,
+  );
+});

@@ -13,14 +13,31 @@ import {
   resampleVerticalSamples,
 } from './vertical-coordinates.js';
 
+/**
+ * Spaces intermediate progress snapshots 50 ms apart to avoid copying the full
+ * output grid after every small chunk. This allows about 20 updates per second.
+ * The first snapshot and the final chunk do not wait for this interval.
+ */
 const PROGRESS_INTERVAL_MS = 50;
+
 const SPATIAL_ROLES = ['x', 'y', 'z'] as const;
-// Tiny source chunks must not create an unlimited number of pending jobs.
+
+/**
+ * Stop one preparation at 65536 chunk jobs. A source with very small chunks
+ * could otherwise create a large job list before reading any values. This limit
+ * is chosen by this package and is not required by Zarr or based on a speed benchmark.
+ */
 const MAX_CHUNK_JOBS = 65536;
+
+/**
+ * Run up to eight preparation jobs at once so they cannot all allocate temporary
+ * read arrays together. The source cache has a separate limit for chunk loads.
+ * Eight is our starting choice and has not been shown to be best for every store.
+ */
 const PREPARATION_CONCURRENCY = 8;
 
 /**
- * Prepares a bounded region for either render mode without creating meshes or display coordinates.
+ * Prepares a selected region for either render mode without creating meshes or display coordinates.
  * Returned values use float32. Missing values and values
  * outside the finite float32 range become NaN.
  * XY coordinates stay in the source CRS. Vertical coordinates
@@ -97,6 +114,9 @@ export async function prepareFieldGrid(
       };
     };
 
+    // Plan by native chunks even when output sampling skips source cells.
+    // Zarrita must decode each touched compressed chunk in full so a larger
+    // output step does not promise a proportional reduction in downloaded bytes.
     const spatialChunks = SPATIAL_ROLES.map((role) => array.chunks[axes.indexOf(role)] ?? 1);
     const ranges = spatialChunks.map((chunkSize, axis) => {
       const first = start[axis] ?? 0;

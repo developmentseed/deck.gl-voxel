@@ -89,6 +89,41 @@ function cache() {
   return new SourceChunkCache({ maxBytes: 4096, maxRequests: 2 });
 }
 
+test('forecast steps can use explicit display Z without interpreting seconds as height', async () => {
+  const data = fixture();
+
+  data.add(
+    'temperature',
+    ['init_time', 'lead_time', 'latitude', 'longitude'],
+    [2, 3, 1, 2],
+    [1, 3, 1, 2],
+    ([run, lead, , x]) => run * 100 + lead * 10 + x,
+  );
+  data.add('lead_time', ['lead_time'], [3], [3], ([step]) => step * 21600, {
+    standard_name: 'forecast_period',
+    units: 'seconds',
+  });
+
+  const field = await data.field('temperature', { axes: [null, 'z', 'y', 'x'] });
+  const chunks = cache();
+
+  try {
+    const grid = await prepareFieldGrid(field, {
+      cache: chunks,
+      placement: { origin: [-1, 1, -500], spacing: [1, -1, 1000], crs: 'EPSG:4326' },
+      selection: { 0: 1 },
+      region: { start: [0, 0, 0], end: [2, 1, 3] },
+    });
+
+    assert.deepEqual(grid.dimensions, [2, 1, 3]);
+    assert.deepEqual([...grid.values], [100, 101, 110, 111, 120, 121]);
+    assert.deepEqual([...grid.vertical.centers], [0, 1000, 2000]);
+    assert.ok(!data.reads.some((path) => path.startsWith('/lead_time/c/')));
+  } finally {
+    chunks.dispose();
+  }
+});
+
 test('plain Zarr prepares only a bounded region with explicit placement and fixed dimensions', async () => {
   const data = fixture();
 
@@ -856,3 +891,65 @@ for (const geo of [false, true]) {
     }
   });
 }
+
+test('plain placement preserves unequal vertical intervals before regular sampling', async () => {
+  const data = fixture();
+
+  data.add('values', ['z', 'y', 'x'], [3, 1, 1], [3, 1, 1], ([z]) => z + 1);
+
+  const field = await data.field('values', { axes: ['z', 'y', 'x'] });
+  const chunks = cache();
+  const placement = {
+    origin: [0, 0, 0],
+    spacing: [1, 1, -1],
+  };
+  const options = {
+    cache: chunks,
+    placement,
+    verticalBounds: [
+      [0, -0.05],
+      [-0.05, -0.15],
+      [-0.15, -0.3],
+    ],
+    region: { start: [0, 0, 0], end: [1, 1, 3] },
+  };
+
+  try {
+    const native = await prepareFieldGrid(field, options);
+
+    assert.deepEqual([...native.vertical.bounds], [0, -0.05, -0.05, -0.15, -0.15, -0.3]);
+    assert.deepEqual([...native.values], [1, 2, 3]);
+
+    const sampled = await prepareFieldGrid(field, {
+      ...options,
+      vertical: { origin: 0, spacing: -0.05, count: 6 },
+    });
+
+    assert.deepEqual([...sampled.values], [1, 2, 2, 3, 3, 3]);
+    assert.equal(sampled.verticalSampling, 'interval');
+
+    for (const verticalBounds of [
+      [[0, -1]],
+      [
+        [0, -1],
+        [-0.5, -2],
+        [-2, -3],
+      ],
+      [
+        [0, NaN],
+        [-1, -2],
+        [-2, -3],
+      ],
+    ]) {
+      await assert.rejects(
+        prepareFieldGrid(field, {
+          ...options,
+          verticalBounds,
+        }),
+        /one pair|not overlap|finite/,
+      );
+    }
+  } finally {
+    chunks.dispose();
+  }
+});

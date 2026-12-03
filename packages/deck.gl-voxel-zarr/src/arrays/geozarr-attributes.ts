@@ -18,7 +18,7 @@ export { parseGeoZarrMetadata } from '@developmentseed/geozarr';
  */
 const SPATIAL_CONVENTION = '689b58e2-cf7b-45e0-9fff-9cfc0883d6b4';
 const PROJ_CONVENTION = 'f17cb550-5864-4468-aeb7-f3180cfb622f';
-const CRS_KEYS = ['proj:code', 'proj:wkt2', 'proj:projjson'] as const;
+const CRS_KEYS = ['proj:code', 'proj:epsg', 'proj:wkt2', 'proj:projjson'] as const;
 
 /**
  * Reads spatial and CRS attributes from a node and its direct parent.
@@ -36,7 +36,7 @@ export async function readGeoZarrAttributes(
   const attributes = node.attrs ?? {};
 
   if (node.kind === 'group' || node.path === '/') {
-    return attributes;
+    return withProjectionCode(attributes);
   }
 
   const parentPath = node.path.slice(0, node.path.lastIndexOf('/')) || '/';
@@ -61,7 +61,23 @@ export async function readGeoZarrAttributes(
     }
   }
 
-  return { ...inherited, ...attributes };
+  return withProjectionCode({ ...inherited, ...attributes });
+}
+
+/**
+ * Converts the older numeric proj:epsg attribute to the proj:code spelling used
+ * by the GeoZarr parser. An existing code takes precedence and the store's own
+ * attributes remain unchanged. Invalid numeric codes are left for validation.
+ */
+function withProjectionCode(attributes: Attributes): Attributes {
+  const epsg = attributes['proj:epsg'];
+
+  return attributes['proj:code'] === undefined &&
+    typeof epsg === 'number' &&
+    Number.isSafeInteger(epsg) &&
+    epsg > 0
+    ? { ...attributes, 'proj:code': `EPSG:${epsg}` }
+    : attributes;
 }
 
 /**
@@ -81,7 +97,6 @@ export function hasGeoZarrMetadata(attrs: Attributes): boolean {
   );
 }
 
-/** Checks whether an entry registers the expected convention ID. */
 function hasConvention(value: unknown, uuid: string): boolean {
   return typeof value === 'object' && value !== null && 'uuid' in value && value.uuid === uuid;
 }
