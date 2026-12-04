@@ -225,6 +225,17 @@ export class GridReader {
   private readonly lifetime = new AbortController();
   private levels: Promise<readonly FieldMetadata[]> | undefined;
   private coverageLevels: Promise<readonly FieldMetadata[]> | undefined;
+
+  /**
+   * Remembers the mask and ground grid placement for the last time and dimension
+   * selection. Overlap checks can then reuse the height coordinates after source
+   * chunks leave the cache. This read belongs to the reader, so cancelling one
+   * caller does not cancel it for others.
+   */
+  private coverageGeometry:
+    | { readonly selectionKey: string; readonly promise: ReturnType<typeof readGridGeometry> }
+    | undefined;
+
   private readonly openedArrays = new Map<string, Promise<ZarrArray<NumberDataType>>>();
 
   /**
@@ -429,14 +440,28 @@ export class GridReader {
     }
 
     const field = levels[0] ?? this.field;
-    const geometry = await readGridGeometry(
-      field,
-      this.prepareOptions(field, frameIndex, {
-        signal,
-        ...(selection && { selection }),
-        region: { start: [0, 0, 0], end: [1, 1, this.dimensions[2]] },
-      }),
-    );
+    const selectionKey = JSON.stringify(this.resolveSelection(frameIndex, selection));
+
+    if (this.coverageGeometry?.selectionKey !== selectionKey) {
+      const promise = readGridGeometry(
+        field,
+        this.prepareOptions(field, frameIndex, {
+          signal: this.lifetime.signal,
+          ...(selection && { selection }),
+          region: { start: [0, 0, 0], end: [1, 1, this.dimensions[2]] },
+        }),
+      ).catch((error: unknown) => {
+        if (this.coverageGeometry?.promise === promise) {
+          this.coverageGeometry = undefined;
+        }
+
+        throw error;
+      });
+
+      this.coverageGeometry = { selectionKey, promise };
+    }
+
+    const geometry = await waitForMetadata(this.coverageGeometry.promise, signal);
 
     return {
       field,
@@ -555,6 +580,7 @@ export class GridReader {
     this.openedArrays.clear();
     this.levels = undefined;
     this.coverageLevels = undefined;
+    this.coverageGeometry = undefined;
   }
 }
 

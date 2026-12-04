@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import { IcechunkStore } from 'icechunk-js';
 import { cellValue } from '../../deck.gl-voxel/dist/cells/grid.js';
 import {
@@ -1136,6 +1137,107 @@ test('a missing overview-center mask does not erase neighboring measured native 
     assert.ok(Number.isNaN(cellValue(meshes[0].grid, 2, 0, 0)));
   } finally {
     reader.dispose();
+  }
+});
+
+/** Two overlapping fields with heights that change between time steps. */
+async function overlapFixture() {
+  const data = fixture();
+  const axes = ['time', 'z', 'y', 'x'];
+  const shape = [2, 2, 1, 2];
+  const chunks = [1, 2, 1, 2];
+  data.add('owner', axes, shape, chunks, () => 0.25);
+  data.add('target', axes, shape, chunks, () => 0.75);
+  data.add('validity', axes, shape, chunks, () => 1, {}, 'uint8');
+  data.add('height', ['time', 'z'], [2, 2], [1, 2], ([time, z]) => time * 100 + z * 10, {
+    units: 'm',
+    positive: 'up',
+  });
+  const layout = { axes, origin: [0, 1, 0], spacing: [1, -1, 1] };
+  const owner = await openZarrGridReader(data.store, {
+    field: 'owner',
+    layout,
+    validity: 'validity',
+    verticalCoordinates: 'height',
+  });
+  const target = await openZarrGridReader(data.store, { field: 'target', layout });
+
+  return { ...data, owner, target };
+}
+
+test('overlap coordinates survive cache eviction and follow time selection', async () => {
+  const { owner, target, reads } = await overlapFixture();
+
+  try {
+    for (const frameIndex of [0, 1]) {
+      for (let read = 0; read < 2; read++) {
+        owner.cache.clear();
+        target.cache.clear();
+        const grid = await target.read(frameIndex, { excludeSources: [owner] });
+        assert.ok(
+          frameIndex === 0 ? grid.values.every(Number.isNaN) : grid.values.every(Number.isFinite),
+          'Overlap filtering must use the heights belonging to the selected frame',
+        );
+      }
+
+      assert.equal(
+        reads.filter((path) => path === `/height/c/${frameIndex}/0`).length,
+        1,
+        'Overlap checks must reuse the height coordinates after source chunks are cleared',
+      );
+    }
+  } finally {
+    owner.dispose();
+    target.dispose();
+  }
+});
+
+test('overlap coordinate reads support cancellation and retry after failure', async () => {
+  const { store, owner, target } = await overlapFixture();
+  const original = store.get;
+  let release;
+  let started;
+  let heightReads = 0;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  const requested = new Promise((resolve) => {
+    started = resolve;
+  });
+  store.get = async (path, options) => {
+    if (path === '/height/c/0/0') {
+      heightReads++;
+
+      if (heightReads === 1) {
+        started();
+        await held;
+        throw new Error('Coordinate read failed');
+      }
+    }
+
+    return original(path, options);
+  };
+  const controller = new AbortController();
+  const first = target.read(0, { excludeSources: [owner], signal: controller.signal });
+
+  try {
+    await requested;
+    const shared = target.read(0, { excludeSources: [owner] });
+    await setImmediate();
+    controller.abort();
+    await assert.rejects(first, { name: 'AbortError' });
+
+    const rejected = assert.rejects(shared, /Coordinate read failed/);
+    release();
+    await rejected;
+
+    const grid = await target.read(0, { excludeSources: [owner] });
+    assert.ok(grid.values.every(Number.isNaN));
+    assert.equal(heightReads, 2, 'Retry the failed read rather than keeping its rejected promise');
+  } finally {
+    release();
+    owner.dispose();
+    target.dispose();
   }
 });
 
