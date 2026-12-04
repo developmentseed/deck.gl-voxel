@@ -184,6 +184,7 @@ try {
   const spatialFixture = createAemFixture({ size: 256, spatialChunkSize: 128 });
   let releaseRegion;
   let heldRegion = false;
+  let missingRegionReads = 0;
   const delayedRegion = new Promise((resolve) => {
     releaseRegion = resolve;
   });
@@ -192,6 +193,11 @@ try {
   );
   await streaming.route('**/aem.zarr/**', async (route) => {
     const path = new URL(route.request().url()).pathname.split('/aem.zarr')[1];
+    if (path === '/coarse_fraction/survey-area-1/validity/c/0/0/0') {
+      missingRegionReads++;
+      await route.fulfill({ status: 404 });
+      return;
+    }
     if (path === '/coarse_fraction/survey-area-1/validity/c/0/1/1') {
       heldRegion = true;
       await delayedRegion;
@@ -219,6 +225,26 @@ try {
     assert.equal(await streaming.locator('[role=alert]').count(), 0);
     releaseRegion();
     await streaming.waitForFunction(() => window.aem.viewer.getStats().loadingFields === 0);
+    assert.equal(missingRegionReads, 1, 'The initial view must request the missing region');
+    const empty = await streaming.evaluate(async () => {
+      const { reader } = window.aem.fields.find(
+        (field) => field.path === '/coarse_fraction/survey-area-1',
+      );
+
+      reader.cache.clear();
+      const grid = await reader.read(0, {
+        levelIndex: 0,
+        region: { start: [0, 0, 0], end: [128, 128, 32] },
+      });
+
+      return grid.values.every(Number.isNaN);
+    });
+    assert.equal(empty, true, 'Absent validity chunks must stay empty');
+    assert.equal(
+      missingRegionReads,
+      1,
+      'A known missing key must not refetch when decoded chunks are evicted',
+    );
     await streaming.evaluate(() => {
       window.previousAemView = window.aem.viewer.getView();
       window.previousAemMeshes = new Set(

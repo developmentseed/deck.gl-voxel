@@ -27,7 +27,7 @@ import {
 } from 'deck.gl-voxel-zarr';
 import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-import { withRangeCoalescing } from 'zarrita';
+import { withByteCaching, withRangeCoalescing } from 'zarrita';
 import type { BoreholeLog } from './borehole.js';
 
 /** Twenty-times display stretch makes thin underground layers easier to inspect. Source heights stay unchanged. */
@@ -35,6 +35,13 @@ export const EXAGGERATION = 20;
 // All survey fields share this 128 MiB decoded cache. Prepared meshes and GPU
 // buffers use separate memory. This is an example budget rather than a source requirement.
 const DECODED_CACHE_BYTES = 128 * 1024 * 1024;
+
+/**
+ * Keeps the missing-key history from growing during long navigation sessions.
+ * Only key strings are stored. When this limit is reached, the oldest key is
+ * removed to make room for a new one.
+ */
+const MAX_MISSING_KEYS = 4096;
 
 /** One discovered survey field and its shared source reader. */
 export interface AemField {
@@ -305,14 +312,40 @@ export class AemViewer implements ChunkInspectorView {
     canvas.addEventListener('pointerleave', this.clearHover, { signal: this.lifetime.signal });
   }
 
-  /** Discovers the published fields once. Each field uses the same reader and layer API as weather. */
+  /**
+   * Opens survey fields through the shared reader. Zarrita combines nearby reads
+   * from the same shard. Missing keys are remembered so empty regions are not
+   * requested again after decoded chunks leave the cache. This is safe because
+   * the published data version does not change. Successful chunks use the shared
+   * decoded cache.
+   */
   private async openSource(): Promise<void> {
     try {
       const signal = this.lifetime.signal;
-      // Several chunks share each sharded Zarr key. Let Zarrita combine nearby
-      // byte ranges before they reach the network. The shared readers keep this policy.
-      const store = withRangeCoalescing(
-        await openZarrStore(this.options.source, { signal, retry: true }),
+      const missingKeys = new Set<string>();
+      const store = withByteCaching(
+        withRangeCoalescing(await openZarrStore(this.options.source, { signal, retry: true })),
+        {
+          cache: {
+            has: (key) => missingKeys.has(key),
+            get: () => undefined,
+            set(key, bytes) {
+              if (bytes !== undefined) {
+                return;
+              }
+
+              missingKeys.add(key);
+
+              if (missingKeys.size > MAX_MISSING_KEYS) {
+                const oldest = missingKeys.values().next().value;
+
+                if (oldest !== undefined) {
+                  missingKeys.delete(oldest);
+                }
+              }
+            },
+          },
+        },
       );
       const nodes = await discoverZarrFields(store, { path: 'coarse_fraction', signal });
       const fields: AemField[] = [];
