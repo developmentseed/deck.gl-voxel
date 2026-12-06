@@ -307,6 +307,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
   if ((voxel.renderMode < 0.5 && voxel.density == 0.0) ||
       voxel.opacity == 0.0 || any(voxel.clipMin >= voxel.clipMax)) {
     discard;
+    return vec4f(0.0);
   }
 
   let uv = (pixel.xy - voxel.viewport.xy) / voxel.viewport.zw;
@@ -327,6 +328,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
 
   if (end <= hit.x) {
     discard;
+    return vec4f(0.0);
   }
 
   let step = getMarchStep(direction, end - hit.x);
@@ -336,6 +338,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
 
     if (crossing.w < 0.5) {
       discard;
+      return vec4f(0.0);
     }
 
     let color = sampleColor(voxel.isovalue, crossing.xyz).rgb;
