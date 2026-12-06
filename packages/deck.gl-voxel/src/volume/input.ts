@@ -1,3 +1,4 @@
+import { getScalarBoundsLayout } from './acceleration.js';
 import { getExtent } from './coordinates.js';
 import { DEFAULT_TRANSFER_FUNCTION, VOLUME_DEFAULTS } from './defaults.js';
 import type { RaymarchVoxelLayerProps, VoxelData } from './types.js';
@@ -58,7 +59,14 @@ export function validateVolume(
     throw new Error('Voxel extent exceeds float32 precision.');
   }
 
-  const textureBytes = cellCount * BYTES_PER_CELL + transferBytes + EMPTY_DEPTH_BYTES;
+  const transferEntries = transferBytes / 4;
+  const opacityBytes = transferEntries * (Math.floor(Math.log2(transferEntries)) + 1);
+  const textureBytes =
+    cellCount * BYTES_PER_CELL +
+    transferBytes +
+    EMPTY_DEPTH_BYTES +
+    getScalarBoundsLayout(dimensions).byteLength +
+    opacityBytes;
 
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || textureBytes > maxBytes) {
     throw new Error(
