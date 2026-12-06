@@ -14,7 +14,7 @@ test('missing samples retain zero validity rather than a scalar sentinel', () =>
 
 test('allocation is rejected before packing an excessive or malformed volume', () => {
   assert.throws(() => validateVolume(grid, 1, 1024, 8), /dimensions/);
-  assert.throws(() => validateVolume(grid, 2048, 16, 8), /require 44 bytes/);
+  assert.throws(() => validateVolume(grid, 2048, 16, 8), /require 64 bytes/);
   assert.throws(() => validateVolume({ ...grid, dimensions: [2, 2, 2] }, 2048, 1024, 8), /length/);
   assert.throws(() => validateVolume({ ...grid, spacing: [1, 0, 1] }, 2048, 1024, 8), /spacing/);
   assert.doesNotThrow(() => validateVolume({ ...grid, spacing: [-1, 2, 3] }, 2048, 1024, 8));

@@ -1,3 +1,25 @@
+import { SCALAR_BLOCK_SIZE } from '../acceleration.js';
+
+const linearSampling = /* wgsl */ `
+  let base = vec3i(floor(p));
+  let fraction = fract(p);
+  var total = vec2f(0.0);
+
+  for (var z = 0; z < 2; z++) {
+    for (var y = 0; y < 2; y++) {
+      for (var x = 0; x < 2; x++) {
+        let offset = vec3i(x, y, z);
+        let weights = mix(vec3f(1.0) - fraction, fraction, vec3f(offset));
+        let value = loadScalar(base + offset);
+        let weight = weights.x * weights.y * weights.z * value.y;
+
+        total += vec2f(value.x * weight, weight);
+      }
+    }
+  }
+
+  return vec2f(total.x / max(total.y, MIN_INTERPOLATION_WEIGHT), total.y);`;
+
 /**
  * Ray marches a 3D grid using normalized coordinates along each axis.
  * Bindings match {@link import('../resources.js').createVoxelResources}; uniform offsets
@@ -5,6 +27,53 @@
  * @see https://www.w3.org/TR/WGSL/#memory-layout
  */
 export const voxelShader = /* wgsl */ `
+const BLOCK_SIZE = ${SCALAR_BLOCK_SIZE}.0;
+const EMPTY_REGION = 0u;
+const SAMPLED_REGION = 1u;
+const CONSTANT_REGION = 2u;
+
+/** Positive divisor used when interpolation has no valid neighbors. */
+const MIN_INTERPOLATION_WEIGHT = 1e-20;
+
+/** Samples below this valid-data weight contribute no visible volume color. */
+const MIN_VOLUME_VALID_WEIGHT = 1e-8;
+
+/** Allows a small rounding error when checking that all surface neighbors are valid. */
+const SURFACE_VALIDITY_TOLERANCE = 1e-5;
+
+/** Each pass halves the remaining interval around a detected surface crossing. */
+const SURFACE_REFINEMENT_STEPS = 8u;
+
+/** Shorter normals use full brightness instead of dividing by a value near zero. */
+const MIN_SURFACE_NORMAL_LENGTH = 1e-12;
+
+/** Base brightness retained when the surface is seen edge-on. */
+const SURFACE_BASE_BRIGHTNESS = 0.3;
+
+/** Extra brightness for surfaces facing directly toward or away from the camera. */
+const SURFACE_FACING_BRIGHTNESS = 0.7;
+
+/** Smaller direction components are treated as parallel to a box face. */
+const PARALLEL_DIRECTION_TOLERANCE = 1e-10;
+
+/** Finite starting limit that ray intersections shorten to the nearest box boundary. */
+const MAX_RAY_DISTANCE = 1e20;
+
+/** Rounding margin equal to one millionth of the block's largest absolute value. */
+const VALUE_BOUNDS_RELATIVE_PADDING = 1e-6;
+
+/** Adds one ten-millionth of the displayed value range, covering rounding near zero. */
+const VALUE_RANGE_PADDING = 1e-7;
+
+/** Stop blending when no more than 0.5 percent of the background remains visible. */
+const MAX_REMAINING_TRANSPARENCY = 0.005;
+const OPACITY_STOP_THRESHOLD = 1.0 - MAX_REMAINING_TRANSPARENCY;
+
+/**
+ * Camera and style data packed by createVoxelUniforms. Boolean switches use 0 or 1.
+ * Render mode is 0 for volume and 1 for isosurface. Color coordinate is 0 for values
+ * and 1, 2, or 3 for the X, Y, or Z position.
+ */
 struct VoxelUniforms {
   clipToVolume: mat4x4f,
   viewport: vec4f,
@@ -31,6 +100,9 @@ struct VoxelUniforms {
 @group(0) @binding(1) var scalars: texture_3d<f32>;
 @group(0) @binding(2) var transfer: texture_2d<f32>;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
+@group(0) @binding(4) var scalarBounds: texture_3d<f32>;
+@group(0) @binding(5) var opacityRanges: texture_2d<f32>;
+@group(0) @binding(6) var volumeSampler: sampler;
 
 /**
  * Covers the whole view with one triangle. Each covered pixel runs fragmentMain,
@@ -67,10 +139,10 @@ fn unproject(ndc: vec2f, depth: f32) -> vec3f {
  */
 fn intersectBox(origin: vec3f, direction: vec3f) -> vec2f {
   var entry = 0.0;
-  var exit = 1e20;
+  var exit = MAX_RAY_DISTANCE;
 
   for (var axis = 0u; axis < 3u; axis++) {
-    if (abs(direction[axis]) < 1e-10) {
+    if (abs(direction[axis]) < PARALLEL_DIRECTION_TOLERANCE) {
       if (origin[axis] < voxel.clipMin[axis] || origin[axis] > voxel.clipMax[axis]) {
         return vec2f(1.0, -1.0);
       }
@@ -113,24 +185,7 @@ fn sampleScalar(position: vec3f) -> vec2f {
     return loadScalar(vec3i(floor(p + vec3f(0.5))));
   }
 
-  let base = vec3i(floor(p));
-  let fraction = fract(p);
-  var total = vec2f(0.0);
-
-  for (var z = 0; z < 2; z++) {
-    for (var y = 0; y < 2; y++) {
-      for (var x = 0; x < 2; x++) {
-        let offset = vec3i(x, y, z);
-        let weights = mix(vec3f(1.0) - fraction, fraction, vec3f(offset));
-        let value = loadScalar(base + offset);
-        let weight = weights.x * weights.y * weights.z * value.y;
-
-        total += vec2f(value.x * weight, weight);
-      }
-    }
-  }
-
-  return vec2f(total.x / max(total.y, 1e-20), total.y);
+${linearSampling}
 }
 
 /**
@@ -139,13 +194,9 @@ fn sampleScalar(position: vec3f) -> vec2f {
  * @returns RGB before alpha is applied, plus alpha for the configured reference distance.
  */
 fn sampleTransferFunction(coordinate: f32) -> vec4f {
-  let last = i32(textureDimensions(transfer).x) - 1;
-  let index = clamp(coordinate, 0.0, 1.0) * f32(last);
-  let low = i32(floor(index));
-  let lowerColor = textureLoad(transfer, vec2i(low, 0), 0);
-  let upperColor = textureLoad(transfer, vec2i(min(low + 1, last), 0), 0);
-
-  return mix(lowerColor, upperColor, fract(index));
+  let width = f32(textureDimensions(transfer).x);
+  let index = clamp(coordinate, 0.0, 1.0) * (width - 1.0);
+  return textureSampleLevel(transfer, volumeSampler, vec2f((index + 0.5) / width, 0.5), 0.0);
 }
 
 /**
@@ -174,11 +225,11 @@ fn sampleColor(value: f32, position: vec3f) -> vec4f {
  * from looking like a surface just because a few neighbors happened to have values.
  */
 fn supportsSurface(sample: vec2f) -> bool {
-  return sample.y >= 1.0 - 1e-5;
+  return sample.y >= 1.0 - SURFACE_VALIDITY_TOLERANCE;
 }
 
 /**
- * Narrows down where the value crosses the chosen level. Sample the midpoint eight times,
+ * Narrows down where the value crosses the chosen level. Repeatedly sample the midpoint,
  * each time keeping the half that still contains the crossing.
  * @param first - First valid endpoint in 0-to-1 grid coordinates.
  * @param last - Valid endpoint on the other side of the level.
@@ -189,7 +240,7 @@ fn refineCrossing(first: vec3f, last: vec3f, firstBelow: bool) -> vec4f {
   var a = first;
   var b = last;
 
-  for (var iteration = 0u; iteration < 8u; iteration++) {
+  for (var iteration = 0u; iteration < SURFACE_REFINEMENT_STEPS; iteration++) {
     let middle = (a + b) * 0.5;
     let value = sampleScalar(middle);
 
@@ -285,13 +336,13 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
   let normal = (voxel.normalToView * vec4f(gradient, 0.0)).xyz;
   let normalLength = length(normal);
 
-  if (normalLength <= 1e-12) {
+  if (normalLength <= MIN_SURFACE_NORMAL_LENGTH) {
     return 1.0;
   }
 
   let viewDirection = normalize((voxel.volumeToView * vec4f(direction, 0.0)).xyz);
 
-  return 0.3 + 0.7 * abs(dot(normal / normalLength, viewDirection));
+  return SURFACE_BASE_BRIGHTNESS + SURFACE_FACING_BRIGHTNESS * abs(dot(normal / normalLength, viewDirection));
 }
 
 /**
@@ -307,6 +358,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
   if ((voxel.renderMode < 0.5 && voxel.density == 0.0) ||
       voxel.opacity == 0.0 || any(voxel.clipMin >= voxel.clipMax)) {
     discard;
+    return vec4f(0.0);
   }
 
   let uv = (pixel.xy - voxel.viewport.xy) / voxel.viewport.zw;
@@ -327,6 +379,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
 
   if (end <= hit.x) {
     discard;
+    return vec4f(0.0);
   }
 
   let step = getMarchStep(direction, end - hit.x);
@@ -336,6 +389,7 @@ fn surfaceLighting(position: vec3f, direction: vec3f) -> f32 {
 
     if (crossing.w < 0.5) {
       discard;
+      return vec4f(0.0);
     }
 
     let color = sampleColor(voxel.isovalue, crossing.xyz).rgb;
@@ -360,8 +414,103 @@ fn getMarchStep(direction: vec3f, rayLength: f32) -> f32 {
   return max(voxel.stepSize / voxelsPerUnit, rayLength / voxel.maxSteps);
 }
 
+/** A block span that can be skipped, sampled normally, or blended as one constant value. */
+struct RayRegion {
+  constantValue: f32,
+  kind: u32,
+  distanceToBoundary: f32,
+};
+
+/**
+ * Finds the largest alpha across all color entries touched by a scalar interval.
+ * Two overlapping runs include opacity peaks between the endpoints. Slightly widened
+ * bounds account for interpolation rounding, so only a zero maximum permits skipping.
+ */
+fn getMaximumOpacity(bounds: vec2f) -> f32 {
+  let lastColorEntry = f32(textureDimensions(opacityRanges).x - 1u);
+  let valueRangeSize = voxel.valueRange.y - voxel.valueRange.x;
+
+  let padding = max(abs(bounds.x), abs(bounds.y)) * VALUE_BOUNDS_RELATIVE_PADDING +
+    valueRangeSize * VALUE_RANGE_PADDING;
+  let paddedRange = bounds + vec2f(-padding, padding);
+  let normalizedRange = (paddedRange - vec2f(voxel.valueRange.x)) / valueRangeSize;
+  let firstEntry = i32(floor(clamp(normalizedRange.x, 0.0, 1.0) * lastColorEntry));
+  let lastEntry = i32(ceil(clamp(normalizedRange.y, 0.0, 1.0) * lastColorEntry));
+  let tableRow = i32(firstLeadingBit(u32(lastEntry - firstEntry + 1)));
+  let entriesPerRun = 1 << u32(tableRow);
+
+  return max(
+    textureLoad(opacityRanges, vec2i(firstEntry, tableRow), 0).r,
+    textureLoad(opacityRanges, vec2i(lastEntry - entriesPerRun + 1, tableRow), 0).r
+  );
+}
+
+/**
+ * Constant blending requires valid data throughout the block and colors based on scalar values.
+ * @param bounds - Packed [minimum, maximum, allCellsValid, unused] block summary.
+ */
+fn getRegionKind(bounds: vec4f) -> u32 {
+  if (bounds.x > bounds.y || getMaximumOpacity(bounds.xy) == 0.0) {
+    return EMPTY_REGION;
+  }
+
+  if (bounds.z > 0.5 && bounds.x == bounds.y && voxel.colorCoordinate < 0.5) {
+    return CONSTANT_REGION;
+  }
+
+  return SAMPLED_REGION;
+}
+
+/**
+ * Finds the largest enclosing block that remains empty or constant, allowing longer jumps.
+ * Detailed blocks retain normal sampling. The boundary distance is measured from position
+ * along the ray in normalized grid coordinates.
+ */
+fn getRayRegion(position: vec3f, direction: vec3f) -> RayRegion {
+  let cellPosition = clamp(position * voxel.dimensions, vec3f(0.0), voxel.dimensions - vec3f(1.0));
+  var blockIndex = vec3i(floor(cellPosition / BLOCK_SIZE));
+  var blockBounds = textureLoad(scalarBounds, blockIndex, 0);
+  let regionKind = getRegionKind(blockBounds);
+  var mipLevel = 0u;
+
+  if (regionKind != SAMPLED_REGION) {
+    for (var coarserLevel = 1u; coarserLevel < textureNumLevels(scalarBounds); coarserLevel++) {
+      let parentBlockIndex = blockIndex / 2;
+      let parentBounds = textureLoad(scalarBounds, parentBlockIndex, i32(coarserLevel));
+      if (getRegionKind(parentBounds) != regionKind) {
+        break;
+      }
+
+      blockBounds = parentBounds;
+      blockIndex = parentBlockIndex;
+      mipLevel = coarserLevel;
+    }
+  }
+
+  let cellsPerBlock = f32(u32(BLOCK_SIZE) << mipLevel);
+  let blockStart = vec3f(blockIndex) * cellsPerBlock / voxel.dimensions;
+  let blockEnd = min((vec3f(blockIndex) + vec3f(1.0)) * cellsPerBlock / voxel.dimensions, vec3f(1.0));
+  var distanceToBoundary = MAX_RAY_DISTANCE;
+
+  for (var axis = 0u; axis < 3u; axis++) {
+    if (abs(direction[axis]) > PARALLEL_DIRECTION_TOLERANCE) {
+      let boundaryPosition = select(blockStart[axis], blockEnd[axis], direction[axis] > 0.0);
+      let axisDistance = (boundaryPosition - position[axis]) / direction[axis];
+
+      distanceToBoundary = min(distanceToBoundary, max(0.0, axisDistance));
+    }
+  }
+
+  return RayRegion(blockBounds.x, regionKind, distanceToBoundary);
+}
+
 /**
  * Blends samples from nearest to farthest. Each sample uses the opacity left by those ahead of it.
+ * Reuses block summaries until the ray crosses a boundary. Skipped steps preserve the
+ * sample positions and step budget, with the final partial step handled separately.
+ * Constant regions combine identical samples and stop at the same original opacity cutoff.
+ * The step counter includes skipped samples. Opacity distances include density and the
+ * physical reference distance used by the color table.
  * @param origin - Ray start in 0-to-1 grid coordinates.
  * @param direction - Unit ray direction in grid coordinates.
  * @param start - Visible entry distance along the ray.
@@ -373,25 +522,69 @@ fn marchVolume(origin: vec3f, direction: vec3f, start: f32, end: f32, step: f32)
   let opacityDirection = (voxel.volumeToOpacity * vec4f(direction, 0.0)).xyz;
   let opacityUnitsPerGridUnit = length(opacityDirection) / voxel.opacityUnitDistance;
   var accumulated = vec4f(0.0);
-  var t = start;
+  var rayDistance = start;
+  var stepsUsed = 0u;
+  var regionExitDistance = start;
+  var region = RayRegion(0.0, EMPTY_REGION, 0.0);
 
-  for (var i = 0u; i < u32(voxel.maxSteps); i++) {
-    if (t >= end || accumulated.a >= 0.995) {
+  loop {
+    if (stepsUsed >= u32(voxel.maxSteps) || rayDistance >= end ||
+        accumulated.a >= OPACITY_STOP_THRESHOLD) {
       break;
     }
 
-    let dt = min(step, end - t);
-    let position = origin + direction * (t + dt * 0.5);
-    let sample = sampleScalar(position);
+    var sampleLength = min(step, end - rayDistance);
+    let sampleDistance = rayDistance + sampleLength * 0.5;
+    let position = origin + direction * sampleDistance;
 
-    if (sample.y > 1e-8) {
+    if (sampleDistance >= regionExitDistance) {
+      region = getRayRegion(position, direction);
+      regionExitDistance = sampleDistance + region.distanceToBoundary;
+    }
+
+    var stepCount = 1u;
+    if (region.kind != SAMPLED_REGION) {
+      let regionSteps = (regionExitDistance - sampleDistance) / step;
+      let remainingSteps = (end - rayDistance) / step;
+      let stepsInsideRegion = u32(max(1.0, floor(min(regionSteps, remainingSteps))));
+
+      stepCount = min(stepsInsideRegion, u32(voxel.maxSteps) - stepsUsed);
+    }
+
+    if (region.kind == EMPTY_REGION) {
+      rayDistance += f32(stepCount) * step;
+      stepsUsed += stepCount;
+      continue;
+    }
+
+    var sample: vec2f;
+    if (region.kind == CONSTANT_REGION) {
+      sample = vec2f(region.constantValue, 1.0);
+      let alpha = sampleColor(sample.x, position).a;
+      let opacityDistancePerStep = step * opacityUnitsPerGridUnit * voxel.density;
+
+      if (alpha > 0.0 && alpha < 1.0 && opacityDistancePerStep > 0.0) {
+        let stepsToOpacityLimit =
+          log(MAX_REMAINING_TRANSPARENCY / (1.0 - accumulated.a)) /
+          (log(1.0 - alpha) * opacityDistancePerStep);
+        stepCount = u32(min(f32(stepCount), max(1.0, ceil(stepsToOpacityLimit))));
+      } else if (alpha >= 1.0) {
+        stepCount = 1u;
+      }
+
+      sampleLength = min(f32(stepCount) * step, end - rayDistance);
+    } else {
+      sample = sampleScalar(position);
+    }
+
+    if (sample.y > MIN_VOLUME_VALID_WEIGHT) {
       let color = sampleColor(sample.x, position);
-      let alpha = correctOpacity(color.a, dt * opacityUnitsPerGridUnit * voxel.density);
-
+      let alpha = correctOpacity(color.a, sampleLength * opacityUnitsPerGridUnit * voxel.density);
       accumulated += (1.0 - accumulated.a) * vec4f(color.rgb * alpha, alpha);
     }
 
-    t += dt;
+    rayDistance += sampleLength;
+    stepsUsed += select(1u, stepCount, region.kind == CONSTANT_REGION);
   }
 
   return accumulated;
@@ -412,3 +605,17 @@ fn correctOpacity(alpha: f32, distance: f32) -> f32 {
   return 1.0 - pow(1.0 - alpha, distance);
 }
 `;
+
+/**
+ * Uses native filtering for volumes. Hardware interpolation weights can move surface edges,
+ * so isosurface crossings retain manual interpolation.
+ */
+export const filteredVoxelShader = voxelShader.replace(
+  linearSampling,
+  /* wgsl */ `
+  if (voxel.renderMode > 0.5) {
+${linearSampling}
+  }
+  let total = textureSampleLevel(scalars, volumeSampler, position, 0.0).xy;
+  return vec2f(total.x / max(total.y, MIN_INTERPOLATION_WEIGHT), total.y);`,
+);

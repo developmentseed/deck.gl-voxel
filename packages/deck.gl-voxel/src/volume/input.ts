@@ -1,3 +1,4 @@
+import { getScalarBoundsLayout } from './acceleration.js';
 import { getExtent } from './coordinates.js';
 import { DEFAULT_TRANSFER_FUNCTION, VOLUME_DEFAULTS } from './defaults.js';
 import type { RaymarchVoxelLayerProps, VoxelData } from './types.js';
@@ -58,7 +59,14 @@ export function validateVolume(
     throw new Error('Voxel extent exceeds float32 precision.');
   }
 
-  const textureBytes = cellCount * BYTES_PER_CELL + transferBytes + EMPTY_DEPTH_BYTES;
+  const transferEntries = transferBytes / 4;
+  const opacityBytes = transferEntries * (Math.floor(Math.log2(transferEntries)) + 1);
+  const textureBytes =
+    cellCount * BYTES_PER_CELL +
+    transferBytes +
+    EMPTY_DEPTH_BYTES +
+    getScalarBoundsLayout(dimensions).byteLength +
+    opacityBytes;
 
   if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || textureBytes > maxBytes) {
     throw new Error(
@@ -154,6 +162,8 @@ export function validateStyle(props: RaymarchVoxelLayerProps): void {
 /**
  * Copies each value and a valid-data flag into the array WebGPU will upload.
  * Missing cells become [0, 0]. Valid cells become [value, 1].
+ * Native texture filtering blends both channels. Zeroing both for missing cells lets
+ * the shader normalize the value using only the weight of valid samples.
  *
  * @param volume - Validated grid in X-fastest order.
  * @returns A flat Float32Array ready to upload. The shader reads each pair as two numbers

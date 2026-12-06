@@ -154,7 +154,8 @@ export type RaymarchVoxelLayerProps = LayerProps & {
   sampling?: 'linear' | 'nearest';
 
   /**
-   * Limit on GPU texture memory in bytes, including the missing-data flags and color table.
+   * Limit on GPU texture memory in bytes, including missing-data flags, the scalar hierarchy,
+   * color table, and alpha range table.
    * @default 268435456
    */
   maxTextureBytes?: number;
