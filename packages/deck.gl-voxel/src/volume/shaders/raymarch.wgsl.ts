@@ -1,5 +1,25 @@
 import { SCALAR_BLOCK_SIZE } from '../acceleration.js';
 
+const linearSampling = /* wgsl */ `
+  let base = vec3i(floor(p));
+  let fraction = fract(p);
+  var total = vec2f(0.0);
+
+  for (var z = 0; z < 2; z++) {
+    for (var y = 0; y < 2; y++) {
+      for (var x = 0; x < 2; x++) {
+        let offset = vec3i(x, y, z);
+        let weights = mix(vec3f(1.0) - fraction, fraction, vec3f(offset));
+        let value = loadScalar(base + offset);
+        let weight = weights.x * weights.y * weights.z * value.y;
+
+        total += vec2f(value.x * weight, weight);
+      }
+    }
+  }
+
+  return vec2f(total.x / max(total.y, MIN_INTERPOLATION_WEIGHT), total.y);`;
+
 /**
  * Ray marches a 3D grid using normalized coordinates along each axis.
  * Bindings match {@link import('../resources.js').createVoxelResources}; uniform offsets
@@ -82,6 +102,7 @@ struct VoxelUniforms {
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
 @group(0) @binding(4) var scalarBounds: texture_3d<f32>;
 @group(0) @binding(5) var opacityRanges: texture_2d<f32>;
+@group(0) @binding(6) var volumeSampler: sampler;
 
 /**
  * Covers the whole view with one triangle. Each covered pixel runs fragmentMain,
@@ -164,25 +185,7 @@ fn sampleScalar(position: vec3f) -> vec2f {
     return loadScalar(vec3i(floor(p + vec3f(0.5))));
   }
 
-
-  let base = vec3i(floor(p));
-  let fraction = fract(p);
-  var total = vec2f(0.0);
-
-  for (var z = 0; z < 2; z++) {
-    for (var y = 0; y < 2; y++) {
-      for (var x = 0; x < 2; x++) {
-        let offset = vec3i(x, y, z);
-        let weights = mix(vec3f(1.0) - fraction, fraction, vec3f(offset));
-        let value = loadScalar(base + offset);
-        let weight = weights.x * weights.y * weights.z * value.y;
-
-        total += vec2f(value.x * weight, weight);
-      }
-    }
-  }
-
-  return vec2f(total.x / max(total.y, MIN_INTERPOLATION_WEIGHT), total.y);
+${linearSampling}
 }
 
 /**
@@ -191,13 +194,9 @@ fn sampleScalar(position: vec3f) -> vec2f {
  * @returns RGB before alpha is applied, plus alpha for the configured reference distance.
  */
 fn sampleTransferFunction(coordinate: f32) -> vec4f {
-  let last = i32(textureDimensions(transfer).x) - 1;
-  let index = clamp(coordinate, 0.0, 1.0) * f32(last);
-  let low = i32(floor(index));
-  let lowerColor = textureLoad(transfer, vec2i(low, 0), 0);
-  let upperColor = textureLoad(transfer, vec2i(min(low + 1, last), 0), 0);
-
-  return mix(lowerColor, upperColor, fract(index));
+  let width = f32(textureDimensions(transfer).x);
+  let index = clamp(coordinate, 0.0, 1.0) * (width - 1.0);
+  return textureSampleLevel(transfer, volumeSampler, vec2f((index + 0.5) / width, 0.5), 0.0);
 }
 
 /**
@@ -606,3 +605,17 @@ fn correctOpacity(alpha: f32, distance: f32) -> f32 {
   return 1.0 - pow(1.0 - alpha, distance);
 }
 `;
+
+/**
+ * Uses native filtering for volumes. Hardware interpolation weights can move surface edges,
+ * so isosurface crossings retain manual interpolation.
+ */
+export const filteredVoxelShader = voxelShader.replace(
+  linearSampling,
+  /* wgsl */ `
+  if (voxel.renderMode > 0.5) {
+${linearSampling}
+  }
+  let total = textureSampleLevel(scalars, volumeSampler, position, 0.0).xy;
+  return vec2f(total.x / max(total.y, MIN_INTERPOLATION_WEIGHT), total.y);`,
+);

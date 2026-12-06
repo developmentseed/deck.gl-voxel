@@ -1,4 +1,4 @@
-import { Buffer, type Device, Texture, type TextureView } from '@luma.gl/core';
+import { Buffer, type Device, type Sampler, Texture, type TextureView } from '@luma.gl/core';
 import { Computation, Model } from '@luma.gl/engine';
 import {
   COARSE_BOUNDS_WORKGROUP_SIZE,
@@ -7,7 +7,7 @@ import {
 } from './acceleration.js';
 import { packVolume } from './input.js';
 import { blockBoundsShader, coarseBoundsShader } from './shaders/acceleration.wgsl.js';
-import { voxelShader } from './shaders/raymarch.wgsl.js';
+import { filteredVoxelShader, voxelShader } from './shaders/raymarch.wgsl.js';
 import type { RaymarchVoxelLayerProps, VoxelData } from './types.js';
 import { VOXEL_UNIFORM_BYTES } from './uniforms.js';
 
@@ -27,6 +27,12 @@ export interface VoxelResources {
 
   /** Conservative scalar hierarchy, rebuilt only with the volume. */
   readonly scalarBounds: Texture;
+
+  /** Clamp-to-edge filtering for transfer colors and, where supported, float32 scalars. */
+  readonly sampler: Sampler;
+
+  /** Whether the device enables native filtering for the float32 scalar texture. */
+  readonly filterableScalars: boolean;
 
   /** Range maxima over transfer alpha, refreshed with the transfer function. */
   opacityRanges: Texture;
@@ -74,6 +80,16 @@ export function createVoxelResources(
 
     const scalarBounds = createScalarBounds(device, volume, props.id);
     owned.push(scalarBounds);
+    const filterableScalars = device.features.has('float32-filterable');
+    const sampler = device.createSampler({
+      minFilter: 'linear',
+      magFilter: 'linear',
+      addressModeU: 'clamp-to-edge',
+      addressModeV: 'clamp-to-edge',
+      addressModeW: 'clamp-to-edge',
+    });
+    owned.push(sampler);
+
     const transfer = createTransferTexture(device, props.id, transferFunction);
 
     owned.push(transfer);
@@ -100,7 +116,7 @@ export function createVoxelResources(
 
     const model = new Model(device, {
       id: props.id,
-      source: voxelShader,
+      source: filterableScalars ? filteredVoxelShader : voxelShader,
       vertexCount: 3,
       topology: 'triangle-list',
       bindings: {
@@ -110,6 +126,7 @@ export function createVoxelResources(
         sceneDepth: emptyDepth,
         scalarBounds,
         opacityRanges,
+        volumeSampler: sampler,
       },
       shaderLayout: {
         attributes: [],
@@ -121,7 +138,7 @@ export function createVoxelResources(
             group: 0,
             location: 1,
             viewDimension: '3d',
-            sampleType: 'unfilterable-float',
+            sampleType: filterableScalars ? 'float' : 'unfilterable-float',
           },
           { name: 'transfer', type: 'texture', group: 0, location: 2, sampleType: 'float' },
           { name: 'sceneDepth', type: 'texture', group: 0, location: 3, sampleType: 'depth' },
@@ -134,6 +151,13 @@ export function createVoxelResources(
             sampleType: 'unfilterable-float',
           },
           { name: 'opacityRanges', type: 'texture', group: 0, location: 5, sampleType: 'float' },
+          {
+            name: 'volumeSampler',
+            type: 'sampler',
+            group: 0,
+            location: 6,
+            samplerType: 'filtering',
+          },
         ],
       },
     });
@@ -144,6 +168,8 @@ export function createVoxelResources(
       volume,
       volumeData: props.volume,
       scalarBounds,
+      sampler,
+      filterableScalars,
       opacityRanges,
       transfer,
       transferData: transferFunction,
@@ -211,6 +237,7 @@ export function destroyVoxelResources(resources: VoxelResources): void {
   resources.uniforms.destroy();
   resources.volume.destroy();
   resources.scalarBounds.destroy();
+  resources.sampler.destroy();
   resources.opacityRanges.destroy();
   resources.transfer.destroy();
   resources.emptyDepth.destroy();

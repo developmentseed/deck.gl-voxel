@@ -162,6 +162,8 @@ export function validateStyle(props: RaymarchVoxelLayerProps): void {
 /**
  * Copies each value and a valid-data flag into the array WebGPU will upload.
  * Missing cells become [0, 0]. Valid cells become [value, 1].
+ * Native texture filtering blends both channels. Zeroing both for missing cells lets
+ * the shader normalize the value using only the weight of valid samples.
  *
  * @param volume - Validated grid in X-fastest order.
  * @returns A flat Float32Array ready to upload. The shader reads each pair as two numbers
