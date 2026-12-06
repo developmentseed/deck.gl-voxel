@@ -31,6 +31,8 @@ struct VoxelUniforms {
 @group(0) @binding(1) var scalars: texture_3d<f32>;
 @group(0) @binding(2) var transfer: texture_2d<f32>;
 @group(0) @binding(3) var sceneDepth: texture_depth_2d;
+@group(0) @binding(4) var scalarBounds: texture_3d<f32>;
+@group(0) @binding(5) var opacityRanges: texture_2d<f32>;
 
 /**
  * Covers the whole view with one triangle. Each covered pixel runs fragmentMain,
