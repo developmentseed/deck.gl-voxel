@@ -1,11 +1,48 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { PNG } from 'pngjs';
 import { createServer } from 'vite';
 
+const denseMarcher = await readFile(
+  new URL('./fixtures/dense-volume.wgsl', import.meta.url),
+  'utf8',
+);
+
 const server = await createServer({
   root: 'tests/fixtures',
   server: { host: '127.0.0.1', port: 0 },
+  plugins: [
+    {
+      name: 'dense-volume-reference',
+      /** Substitutes an independent dense marcher for reference pages served by this test only. */
+      transform(code, id) {
+        if (!id.endsWith('/volume/shaders/raymarch.wgsl.js')) {
+          return;
+        }
+        return (
+          code
+            .replace('export const voxelShader =', 'const acceleratedShader =')
+            .replace(
+              'export const filteredVoxelShader = voxelShader',
+              'const acceleratedFilteredShader = acceleratedShader',
+            ) +
+          `
+        function referenceShader(source) {
+          if (!new URLSearchParams(location.search).has('reference')) return source;
+
+          const marcher = /fn marchVolume\\([\\s\\S]*?\\n}\\n/;
+          if (!marcher.test(source)) throw new Error('Dense reference could not find the volume marcher.');
+
+          return source.replace(marcher, ${JSON.stringify(denseMarcher)});
+        }
+        export const voxelShader = referenceShader(acceleratedShader);
+        export const filteredVoxelShader = referenceShader(acceleratedFilteredShader);
+      `
+        );
+      },
+    },
+  ],
 });
 await server.listen();
 
@@ -95,6 +132,9 @@ async function render(options = {}) {
     if (options.axisMarkers) {
       volume = app.createAxisMarkerVolume();
     }
+    if (options.accelerationFixture) {
+      volume = app.createAccelerationVolume();
+    }
 
     if (options.reverseX) {
       volume = { ...volume, origin: [24, -20, -18], spacing: [-1, 1.25, 1.5] };
@@ -117,13 +157,15 @@ async function render(options = {}) {
     }
 
     const previous = window.voxelRaymarchResources(app.lastLayer);
-    const transferFunction = options.gradient
-      ? new Uint8Array([255, 0, 0, 16, 0, 0, 255, 16])
-      : options.axisMarkers
-        ? app.createAxisMarkerPalette()
-        : options.blue
-          ? new Uint8Array([0, 0, 255, 16, 0, 0, 255, 16])
-          : new Uint8Array([255, 0, 0, 16, 255, 0, 0, 16]);
+    const transferFunction = options.transferFunction
+      ? new Uint8Array(options.transferFunction)
+      : options.gradient
+        ? new Uint8Array([255, 0, 0, 16, 0, 0, 255, 16])
+        : options.axisMarkers
+          ? app.createAxisMarkerPalette()
+          : options.blue
+            ? new Uint8Array([0, 0, 255, 16, 0, 0, 255, 16])
+            : new Uint8Array([255, 0, 0, 16, 255, 0, 0, 16]);
 
     const layer = new VoxelLayer({
       id: 'test-volume',
@@ -197,7 +239,7 @@ function pixel(image, x = 200, y = 200) {
 }
 
 try {
-  await page.goto(url);
+  await page.goto(`${url}?filterable=1`);
   await page.waitForFunction(() => window.voxelFixture?.deck.isInitialized);
   const gpu = await page.evaluate(() => window.voxelFixture.deck.device.type);
   assert.equal(gpu, 'webgpu', 'must exercise WebGPU, not a WebGL fallback');
@@ -464,6 +506,8 @@ try {
         old.volume.destroyed &&
         old.transfer.destroyed &&
         old.uniforms.destroyed &&
+        old.scalarBounds.destroyed &&
+        old.opacityRanges.destroyed &&
         old.model._destroyed
       );
     }),
@@ -723,6 +767,9 @@ try {
         r.transfer.destroyed &&
         r.emptyDepth.destroyed &&
         r.uniforms.destroyed &&
+        r.scalarBounds.destroyed &&
+        r.opacityRanges.destroyed &&
+        r.sampler.destroyed &&
         r.model._destroyed
       );
     }),
@@ -730,9 +777,125 @@ try {
     'finalizing deck releases owned resources',
   );
   assert.deepEqual(await page.evaluate(() => window.voxelFixture.errors), []);
+
+  const peakTransfer = Array.from({ length: 65 * 4 }, (_, index) => {
+    const entry = Math.floor(index / 4);
+    return index % 4 === 3 ? (entry === 32 ? 128 : 0) : index % 4 === 1 ? 180 : 255;
+  });
+  const cases = [
+    { accelerationFixture: true },
+    { accelerationFixture: true, sampling: 'nearest' },
+    { accelerationFixture: true, transferFunction: peakTransfer },
+    {
+      accelerationFixture: true,
+      viewState: { target: [0, 0, 0], rotationX: 83, rotationOrbit: -127, zoom: 2.5 },
+    },
+    { accelerationFixture: true, clip: [0.13, 0.07, 0.19, 0.87, 0.91, 0.79], step: 0.37 },
+    {
+      accelerationFixture: true,
+      orthographic: false,
+      viewState: { target: [0, 0, 0], rotationX: 70, rotationOrbit: 45, zoom: 8 },
+    },
+    {
+      accelerationFixture: true,
+      reverseX: true,
+      viewState: { target: [0, 0, 0], rotationX: 74, rotationOrbit: 128, zoom: 1.8 },
+    },
+    {
+      ramp: true,
+      renderMode: 'isosurface',
+      viewState: { target: [0, 0, 0], rotationX: 35, rotationOrbit: 45, zoom: 2.5 },
+    },
+    { ramp: true, missingY: true, renderMode: 'isosurface' },
+    { density: 4 },
+  ];
+  const supportsFloat32Filtering = await page.evaluate(
+    async () => (await navigator.gpu.requestAdapter())?.features.has('float32-filterable') ?? false,
+  );
+  const captures = [];
+  for (const mode of ['?reference=1', '', '?filterable=1', '?reference=1&filterable=1']) {
+    await page.goto(`${url}${mode}`);
+    await page.waitForFunction(() => window.voxelFixture?.deck.isInitialized);
+    const images = [];
+    for (const options of cases) {
+      images.push(await render(options));
+    }
+    captures.push(images);
+    if (mode.includes('filterable')) {
+      assert.equal(
+        await page.evaluate(
+          () => window.voxelRaymarchResources(window.voxelFixture.lastLayer).filterableScalars,
+        ),
+        supportsFloat32Filtering,
+        'use native float32 filtering exactly when the adapter supports it',
+      );
+    }
+    assert.deepEqual(await page.evaluate(() => window.voxelFixture.errors), []);
+  }
+  for (let index = 0; index < cases.length; index++) {
+    if (!cases[index].missingY) {
+      const reference = captures[0][index];
+      assert.ok(
+        reference.data.some(
+          (value, byte) => byte % 4 === 0 && value > reference.data[byte + 1] + 3,
+        ),
+        `dense reference case ${index} must contain visible data`,
+      );
+    }
+  }
+
+  for (const [actualMode, referenceMode] of [
+    [1, 0],
+    [2, 3],
+    [2, 0],
+  ]) {
+    for (let index = 0; index < cases.length; index++) {
+      const actual = captures[actualMode][index];
+      const reference = captures[referenceMode][index];
+      let total = 0;
+      let maximum = 0;
+      for (let byte = 0; byte < actual.data.length; byte++) {
+        const difference = Math.abs(actual.data[byte] - reference.data[byte]);
+        total += difference;
+        maximum = Math.max(maximum, difference);
+      }
+      assert.ok(
+        total / actual.data.length < 0.3 &&
+          maximum <= (referenceMode === 0 && actualMode === 2 ? 12 : 2),
+        `volume reference mode ${actualMode}/${referenceMode} case ${index}: mean ${total / actual.data.length}, max ${maximum}`,
+      );
+    }
+  }
+  await render({ accelerationFixture: true });
+  const resizedTransfer = await render({ reuse: true, transferFunction: peakTransfer });
+  assert.equal(
+    await page.evaluate(() => {
+      const app = window.voxelFixture;
+      const old = app.previousResources;
+      const current = window.voxelRaymarchResources(app.lastLayer);
+      return (
+        old.volume === current.volume &&
+        old.scalarBounds === current.scalarBounds &&
+        current.opacityRanges.width === 65
+      );
+    }),
+    true,
+    'transfer resizing retains the scalar texture and hierarchy',
+  );
+  const transparent = await render({ reuse: true, transferFunction: new Array(65 * 4).fill(0) });
+  assert.ok(
+    transparent.data.some((value, index) => index % 4 < 3 && value !== resizedTransfer.data[index]),
+    'changing alpha refreshes skip classification',
+  );
+  const restored = await render({ reuse: true, transferFunction: peakTransfer });
+  assert.deepEqual(
+    restored.data,
+    resizedTransfer.data,
+    'restoring alpha makes previously skipped regions visible',
+  );
   assert.deepEqual(errors, [], 'no browser or GPU validation errors');
   console.log(
-    'WebGPU browser checks passed: transfer function, step correction, clipping, missing data, axes, depth, progressive loading, resize, and resource disposal.',
+    'WebGPU browser checks passed: dense/accelerated reference images, native/manual filtering, transfer updates, step correction, clipping, missing data, axes, depth, progressive loading, resize, and resource disposal.',
   );
 } finally {
   await browser.close();
