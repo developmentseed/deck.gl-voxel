@@ -10,6 +10,7 @@ export const voxelShader = /* wgsl */ `
 const BLOCK_SIZE = ${SCALAR_BLOCK_SIZE}.0;
 const EMPTY_REGION = 0u;
 const SAMPLED_REGION = 1u;
+const CONSTANT_REGION = 2u;
 
 /** Positive divisor used when interpolation has no valid neighbors. */
 const MIN_INTERPOLATION_WEIGHT = 1e-20;
@@ -414,8 +415,9 @@ fn getMarchStep(direction: vec3f, rayLength: f32) -> f32 {
   return max(voxel.stepSize / voxelsPerUnit, rayLength / voxel.maxSteps);
 }
 
-/** A block span that can be skipped or sampled normally. */
+/** A block span that can be skipped, sampled normally, or blended as one constant value. */
 struct RayRegion {
+  constantValue: f32,
   kind: u32,
   distanceToBoundary: f32,
 };
@@ -445,7 +447,7 @@ fn getMaximumOpacity(bounds: vec2f) -> f32 {
 }
 
 /**
- * Only a region without valid cells or with zero maximum alpha can be skipped.
+ * Constant blending requires valid data throughout the block and colors based on scalar values.
  * @param bounds - Packed [minimum, maximum, allCellsValid, unused] block summary.
  */
 fn getRegionKind(bounds: vec4f) -> u32 {
@@ -453,11 +455,15 @@ fn getRegionKind(bounds: vec4f) -> u32 {
     return EMPTY_REGION;
   }
 
+  if (bounds.z > 0.5 && bounds.x == bounds.y && voxel.colorCoordinate < 0.5) {
+    return CONSTANT_REGION;
+  }
+
   return SAMPLED_REGION;
 }
 
 /**
- * Finds the largest enclosing block that remains empty, allowing longer jumps.
+ * Finds the largest enclosing block that remains empty or constant, allowing longer jumps.
  * Detailed blocks retain normal sampling. The boundary distance is measured from position
  * along the ray in normalized grid coordinates.
  */
@@ -496,13 +502,14 @@ fn getRayRegion(position: vec3f, direction: vec3f) -> RayRegion {
     }
   }
 
-  return RayRegion(regionKind, distanceToBoundary);
+  return RayRegion(blockBounds.x, regionKind, distanceToBoundary);
 }
 
 /**
  * Blends samples from nearest to farthest. Each sample uses the opacity left by those ahead of it.
  * Reuses block summaries until the ray crosses a boundary. Skipped steps preserve the
  * sample positions and step budget, with the final partial step handled separately.
+ * Constant regions combine identical samples and stop at the same original opacity cutoff.
  * The step counter includes skipped samples. Opacity distances include density and the
  * physical reference distance used by the color table.
  * @param origin - Ray start in 0-to-1 grid coordinates.
@@ -519,7 +526,7 @@ fn marchVolume(origin: vec3f, direction: vec3f, start: f32, end: f32, step: f32)
   var rayDistance = start;
   var stepsUsed = 0u;
   var regionExitDistance = start;
-  var region = RayRegion(EMPTY_REGION, 0.0);
+  var region = RayRegion(0.0, EMPTY_REGION, 0.0);
 
   loop {
     if (stepsUsed >= u32(voxel.maxSteps) || rayDistance >= end ||
@@ -527,7 +534,7 @@ fn marchVolume(origin: vec3f, direction: vec3f, start: f32, end: f32, step: f32)
       break;
     }
 
-    let sampleLength = min(step, end - rayDistance);
+    var sampleLength = min(step, end - rayDistance);
     let sampleDistance = rayDistance + sampleLength * 0.5;
     let position = origin + direction * sampleDistance;
 
@@ -537,7 +544,7 @@ fn marchVolume(origin: vec3f, direction: vec3f, start: f32, end: f32, step: f32)
     }
 
     var stepCount = 1u;
-    if (region.kind == EMPTY_REGION) {
+    if (region.kind != SAMPLED_REGION) {
       let regionSteps = (regionExitDistance - sampleDistance) / step;
       let remainingSteps = (end - rayDistance) / step;
       let stepsInsideRegion = u32(max(1.0, floor(min(regionSteps, remainingSteps))));
@@ -551,7 +558,25 @@ fn marchVolume(origin: vec3f, direction: vec3f, start: f32, end: f32, step: f32)
       continue;
     }
 
-    let sample = sampleScalar(position);
+    var sample: vec2f;
+    if (region.kind == CONSTANT_REGION) {
+      sample = vec2f(region.constantValue, 1.0);
+      let alpha = sampleColor(sample.x, position).a;
+      let opacityDistancePerStep = step * opacityUnitsPerGridUnit * voxel.density;
+
+      if (alpha > 0.0 && alpha < 1.0 && opacityDistancePerStep > 0.0) {
+        let stepsToOpacityLimit =
+          log(MAX_REMAINING_TRANSPARENCY / (1.0 - accumulated.a)) /
+          (log(1.0 - alpha) * opacityDistancePerStep);
+        stepCount = u32(min(f32(stepCount), max(1.0, ceil(stepsToOpacityLimit))));
+      } else if (alpha >= 1.0) {
+        stepCount = 1u;
+      }
+
+      sampleLength = min(f32(stepCount) * step, end - rayDistance);
+    } else {
+      sample = sampleScalar(position);
+    }
 
     if (sample.y > MIN_VOLUME_VALID_WEIGHT) {
       let color = sampleColor(sample.x, position);
@@ -560,7 +585,7 @@ fn marchVolume(origin: vec3f, direction: vec3f, start: f32, end: f32, step: f32)
     }
 
     rayDistance += sampleLength;
-    stepsUsed += 1u;
+    stepsUsed += select(1u, stepCount, region.kind == CONSTANT_REGION);
   }
 
   return accumulated;
