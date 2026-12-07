@@ -1,14 +1,11 @@
-Render volumetric Zarr data directly in the browser with deck.gl and WebGPU and keep numeric values available for interaction. GeoZarr metadata can describe the grid, and an Icechunk-backed readable store can supply the bytes.
+# deck.gl-voxel
+
+A deck.gl layer for viewing Zarr data as 3D volumes in the browser, powered by WebGPU.
+
+Weather, ocean or subsurface data can vary across height, depth or time. Volumetric visualizations offer another way to explore that structure, alongside 2D maps.
 
 > [!NOTE]
 > The API is still experimental and may change.
-
-```sh
-pnpm install
-pnpm dev:weather-explorer
-```
-
-Open the [local example](http://127.0.0.1:5175/).
 
 ## Packages
 
