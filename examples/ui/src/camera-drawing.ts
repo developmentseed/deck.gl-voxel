@@ -1,4 +1,4 @@
-import type { VoxelDebugState } from 'deck.gl-voxel-zarr';
+import type { VoxelDebugState } from '@developmentseed/deck.gl-voxel-zarr';
 import { BOX_EDGES, getCameraOverviewGeometry, projectOverviewPoint } from './camera-geometry.js';
 import { clearCanvas } from './canvas.js';
 import { CHUNK_COLORS } from './chunk-drawing.js';

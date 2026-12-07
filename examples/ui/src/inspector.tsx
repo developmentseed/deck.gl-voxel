@@ -1,4 +1,4 @@
-import type { VoxelDebugChunk, VoxelDebugState } from 'deck.gl-voxel-zarr';
+import type { VoxelDebugChunk, VoxelDebugState } from '@developmentseed/deck.gl-voxel-zarr';
 import { XIcon } from 'lucide-react';
 import { memo, useEffect, useRef, useState } from 'react';
 import { CAMERA_COLORS, drawCameraOverview } from './camera-drawing.js';

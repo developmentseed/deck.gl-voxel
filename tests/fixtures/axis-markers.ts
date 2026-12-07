@@ -1,4 +1,4 @@
-import type { VoxelData } from 'deck.gl-voxel';
+import type { VoxelData } from '@developmentseed/deck.gl-voxel';
 
 /** Creates unequal grid axes with separate scalar markers near positive X, Y and Z. */
 export function createAxisMarkerVolume(): VoxelData {

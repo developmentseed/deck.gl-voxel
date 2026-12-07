@@ -1,4 +1,4 @@
-import type { Vector3 } from 'deck.gl-voxel';
+import type { Vector3 } from '@developmentseed/deck.gl-voxel';
 import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import { readGridGeometry } from './grid-geometry.js';
 import {

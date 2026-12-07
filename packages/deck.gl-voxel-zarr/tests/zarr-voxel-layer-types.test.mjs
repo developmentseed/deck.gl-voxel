@@ -22,7 +22,7 @@ import {
   type GridReader,
   type ZarrCellLayerProps,
   type ZarrGridSourceOptions,
-} from 'deck.gl-voxel-zarr';
+} from '@developmentseed/deck.gl-voxel-zarr';
 declare const reader: GridReader;
 const store = new Map<string, Uint8Array>();
 const sourceOptions: ZarrGridSourceOptions = {
@@ -88,7 +88,9 @@ new ZarrVoxelLayer({
           noEmit: true,
           types: [],
           paths: {
-            'deck.gl-voxel-zarr': [fileURLToPath(new URL('../dist/index.d.ts', import.meta.url))],
+            '@developmentseed/deck.gl-voxel-zarr': [
+              fileURLToPath(new URL('../dist/index.d.ts', import.meta.url)),
+            ],
           },
         },
         include: ['consumer.mts'],

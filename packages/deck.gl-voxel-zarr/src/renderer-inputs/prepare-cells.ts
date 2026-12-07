@@ -1,4 +1,4 @@
-import { type CellMesh, prepareCellMesh } from 'deck.gl-voxel';
+import { type CellMesh, prepareCellMesh } from '@developmentseed/deck.gl-voxel';
 import { GridSampleStatus, type PreparedGrid } from '../grid-preparation/grid-types.js';
 import { getAxisCellBounds } from '../grid-preparation/vertical-coordinates.js';
 import {

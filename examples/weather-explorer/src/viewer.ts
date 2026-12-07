@@ -1,7 +1,5 @@
 import { Deck, MapView, type MapViewState, type PickingInfo } from '@deck.gl/core';
 import type { ChunkInspectorView } from '@deck.gl-voxel/example-ui';
-import { webgpuAdapter } from '@luma.gl/webgpu';
-import { Matrix4 } from '@math.gl/core';
 import {
   type CellMesh,
   cellClipBoundsFromFractions,
@@ -12,13 +10,15 @@ import {
   pickCellMesh,
   type VoxelData,
   type VoxelGeometry,
-} from 'deck.gl-voxel';
+} from '@developmentseed/deck.gl-voxel';
 import {
   type GridViewReader,
   type PreparedGrid,
   prepareGridVolume,
   ZarrVoxelLayer,
-} from 'deck.gl-voxel-zarr';
+} from '@developmentseed/deck.gl-voxel-zarr';
+import { webgpuAdapter } from '@luma.gl/webgpu';
+import { Matrix4 } from '@math.gl/core';
 import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Dataset } from './datasets.js';

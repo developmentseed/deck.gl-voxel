@@ -1,7 +1,6 @@
 {
-  "name": "deck.gl-voxel-zarr",
-  "version": "0.0.0",
-  "private": true,
+  "name": "@developmentseed/deck.gl-voxel-zarr",
+  "version": "0.1.0",
   "description": "Zarr and GeoZarr input adapter for deck.gl-voxel",
   "license": "MIT",
   "type": "module",
@@ -21,11 +20,11 @@
   },
   "dependencies": {
     "@developmentseed/affine": "0.10.0",
+    "@developmentseed/deck.gl-voxel": "workspace:*",
     "@developmentseed/geozarr": "0.10.0",
     "@developmentseed/proj": "0.10.0",
     "@math.gl/core": "4.1.0",
     "@math.gl/web-mercator": "4.1.0",
-    "deck.gl-voxel": "workspace:*",
     "icechunk-js": "0.7.1",
     "zarrita": "0.7.7"
   },
@@ -34,5 +33,17 @@
   },
   "devDependencies": {
     "@deck.gl/core": "9.4.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/developmentseed/deck.gl-voxel.git",
+    "directory": "packages/deck.gl-voxel-zarr"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.mjs"
   }
 }

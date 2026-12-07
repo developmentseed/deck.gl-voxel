@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { WebMercatorViewport } from '@deck.gl/core';
+import { getCellMeshBounds, pickCellMesh } from '@developmentseed/deck.gl-voxel';
 import { lngLatToWorld } from '@math.gl/web-mercator';
-import { getCellMeshBounds, pickCellMesh } from 'deck.gl-voxel';
 import {
   GridSampleStatus,
   openZarrGridReader,

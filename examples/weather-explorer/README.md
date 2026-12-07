@@ -3,7 +3,7 @@
 Loads remote Zarr v3 data with `ZarrVoxelLayer`. Run it with `pnpm dev:weather-explorer`.
 
 ```ts
-import { ZarrVoxelLayer } from 'deck.gl-voxel-zarr';
+import { ZarrVoxelLayer } from '@developmentseed/deck.gl-voxel-zarr';
 import { datasets } from './src/datasets.js';
 
 const dataset = datasets['aifs-temperature'];

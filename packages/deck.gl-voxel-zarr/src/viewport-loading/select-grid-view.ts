@@ -7,9 +7,9 @@
  * but does not create an overview or divide compressed source chunks.
  */
 
+import type { NormalizedClipBounds, Vector3, VoxelGeometry } from '@developmentseed/deck.gl-voxel';
 import { Matrix4 } from '@math.gl/core';
 import { lngLatToWorld } from '@math.gl/web-mercator';
-import type { NormalizedClipBounds, Vector3, VoxelGeometry } from 'deck.gl-voxel';
 import type { GridRegion } from '../grid-preparation/grid-types.js';
 import {
   extendToSourceBounds,

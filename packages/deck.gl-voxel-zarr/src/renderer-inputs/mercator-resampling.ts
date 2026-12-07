@@ -8,8 +8,8 @@
  */
 
 import type { Affine } from '@developmentseed/affine';
+import type { Vector3, VoxelData } from '@developmentseed/deck.gl-voxel';
 import { lngLatToWorld, unitsPerMeter, worldToLngLat } from '@math.gl/web-mercator';
-import type { Vector3, VoxelData } from 'deck.gl-voxel';
 import type { Chunk } from 'zarrita';
 import { DEFAULT_MAX_CELLS } from '../grid-preparation/grid-types.js';
 import {

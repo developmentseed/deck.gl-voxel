@@ -1,5 +1,5 @@
+import type { Vector3, VoxelGeometry } from '@developmentseed/deck.gl-voxel';
 import { Matrix4 } from '@math.gl/core';
-import type { Vector3, VoxelGeometry } from 'deck.gl-voxel';
 import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import type { Axis } from '../arrays/coordinate-metadata.js';
 import type { VoxelDebugChunk } from '../diagnostics.js';

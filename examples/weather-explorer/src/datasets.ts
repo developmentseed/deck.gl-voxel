@@ -1,4 +1,4 @@
-import type { ZarrGridSourceOptions } from 'deck.gl-voxel-zarr';
+import type { ZarrGridSourceOptions } from '@developmentseed/deck.gl-voxel-zarr';
 
 /** Where to load the data and how to show it on the map. */
 export interface Dataset {

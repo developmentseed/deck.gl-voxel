@@ -8,7 +8,7 @@ import {
 } from '@deck.gl-voxel/example-ui/components/native-select';
 import { Slider } from '@deck.gl-voxel/example-ui/components/slider';
 import { Spinner } from '@deck.gl-voxel/example-ui/components/spinner';
-import type { NormalizedClipBounds } from 'deck.gl-voxel';
+import type { NormalizedClipBounds } from '@developmentseed/deck.gl-voxel';
 import { SliceIcon } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';

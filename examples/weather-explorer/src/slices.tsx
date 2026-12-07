@@ -1,5 +1,5 @@
 import { Button } from '@deck.gl-voxel/example-ui/components/button';
-import type { NormalizedClipBounds } from 'deck.gl-voxel';
+import type { NormalizedClipBounds } from '@developmentseed/deck.gl-voxel';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createSliceDrag,

@@ -1,11 +1,11 @@
 import type { Viewport } from '@deck.gl/core';
-import { Matrix4 } from '@math.gl/core';
 import {
   getVoxelVolumeToCommon,
   type NormalizedClipBounds,
   type Vector3,
   type VoxelData,
-} from 'deck.gl-voxel';
+} from '@developmentseed/deck.gl-voxel';
+import { Matrix4 } from '@math.gl/core';
 
 // Stop once the ray has collected enough opacity to identify a visible value.
 // Picking the first nonempty sample would report almost transparent material.

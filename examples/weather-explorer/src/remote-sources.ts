@@ -1,4 +1,4 @@
-import { openZarrStore, type ZarrStore } from 'deck.gl-voxel-zarr';
+import { openZarrStore, type ZarrStore } from '@developmentseed/deck.gl-voxel-zarr';
 import { LRUCache } from 'lru-cache';
 import { withByteCaching } from 'zarrita';
 

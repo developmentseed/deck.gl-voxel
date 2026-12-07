@@ -1,7 +1,11 @@
 Loads Zarr and GeoZarr data for volume rendering in `deck.gl-voxel`.
 
+```sh
+npm install @developmentseed/deck.gl-voxel-zarr
+```
+
 ```ts
-import { ZarrVoxelLayer } from 'deck.gl-voxel-zarr';
+import { ZarrVoxelLayer } from '@developmentseed/deck.gl-voxel-zarr';
 
 const layer = new ZarrVoxelLayer({
   id: 'clouds',

@@ -1,4 +1,4 @@
-import type { VoxelData } from 'deck.gl-voxel';
+import type { VoxelData } from '@developmentseed/deck.gl-voxel';
 
 /** Odd dimensions, empty blocks, constant regions, and one-cell features crossing block boundaries. */
 export function createAccelerationVolume(): VoxelData {
