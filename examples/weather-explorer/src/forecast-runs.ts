@@ -1,4 +1,4 @@
-import type { ZarrStore } from 'deck.gl-voxel-zarr';
+import type { ZarrStore } from '@developmentseed/deck.gl-voxel-zarr';
 import { get, open, root } from 'zarrita';
 
 /** One forecast run with its original array index and UTC picker labels. */

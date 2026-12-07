@@ -56,6 +56,9 @@ importers:
       '@developmentseed/deck.gl-voxel':
         specifier: workspace:*
         version: link:../../packages/deck.gl-voxel
+      '@developmentseed/deck.gl-voxel-zarr':
+        specifier: workspace:*
+        version: link:../../packages/deck.gl-voxel-zarr
       '@luma.gl/webgpu':
         specifier: 9.4.2
         version: 9.4.2(@luma.gl/core@9.4.2)(@luma.gl/shadertools@9.4.2(@luma.gl/core@9.4.2))
@@ -65,9 +68,6 @@ importers:
       '@mattnucc/gribberish':
         specifier: 1.11.0
         version: 1.11.0
-      deck.gl-voxel-zarr:
-        specifier: workspace:*
-        version: link:../../packages/deck.gl-voxel-zarr
       lru-cache:
         specifier: 11.5.4
         version: 11.5.4
@@ -105,6 +105,9 @@ importers:
       '@developmentseed/deck.gl-voxel':
         specifier: workspace:*
         version: link:../../packages/deck.gl-voxel
+      '@developmentseed/deck.gl-voxel-zarr':
+        specifier: workspace:*
+        version: link:../../packages/deck.gl-voxel-zarr
       '@math.gl/core':
         specifier: 4.1.0
         version: 4.1.0
@@ -114,9 +117,6 @@ importers:
       clsx:
         specifier: 2.1.1
         version: 2.1.1
-      deck.gl-voxel-zarr:
-        specifier: workspace:*
-        version: link:../../packages/deck.gl-voxel-zarr
       lucide-react:
         specifier: 1.79.0
         version: 1.79.0(@types/react@19.3.0)(react@19.3.1)

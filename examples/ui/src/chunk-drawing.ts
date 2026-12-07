@@ -1,5 +1,5 @@
+import type { VoxelDebugChunk, VoxelDebugState } from '@developmentseed/deck.gl-voxel-zarr';
 import { Matrix4 } from '@math.gl/core';
-import type { VoxelDebugChunk, VoxelDebugState } from 'deck.gl-voxel-zarr';
 import { BOX_EDGES } from './camera-geometry.js';
 import { clearCanvas } from './canvas.js';
 

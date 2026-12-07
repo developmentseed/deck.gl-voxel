@@ -11,14 +11,14 @@ import {
   type VoxelData,
   type VoxelGeometry,
 } from '@developmentseed/deck.gl-voxel';
-import { webgpuAdapter } from '@luma.gl/webgpu';
-import { Matrix4 } from '@math.gl/core';
 import {
   type GridViewReader,
   type PreparedGrid,
   prepareGridVolume,
   ZarrVoxelLayer,
-} from 'deck.gl-voxel-zarr';
+} from '@developmentseed/deck.gl-voxel-zarr';
+import { webgpuAdapter } from '@luma.gl/webgpu';
+import { Matrix4 } from '@math.gl/core';
 import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import type { Dataset } from './datasets.js';
