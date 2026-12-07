@@ -1,7 +1,6 @@
 {
   "name": "@developmentseed/deck.gl-voxel",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.1.0",
   "description": "WebGPU volume, isosurface and cell rendering for deck.gl",
   "license": "MIT",
   "type": "module",
@@ -33,6 +32,15 @@
   },
   "dependencies": {
     "@deck.gl/mesh-layers": "9.4.2"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/developmentseed/deck.gl-voxel.git",
+    "directory": "packages/deck.gl-voxel"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
   },
   "scripts": {
     "prepack": "node ../../scripts/build-package.mjs"
