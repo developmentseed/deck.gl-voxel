@@ -1,4 +1,4 @@
-import type { VoxelData, VoxelGeometry } from 'deck.gl-voxel';
+import type { VoxelData, VoxelGeometry } from '@developmentseed/deck.gl-voxel';
 import type { PreparedGrid } from '../grid-preparation/grid-types.js';
 import { getRegularVerticalAxis } from '../grid-preparation/vertical-coordinates.js';
 import {

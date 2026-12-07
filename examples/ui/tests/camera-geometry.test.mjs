@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { WebMercatorViewport } from '@deck.gl/core';
+import { getVoxelVolumeToCommon } from '@developmentseed/deck.gl-voxel';
 import { Matrix4 } from '@math.gl/core';
-import { getVoxelVolumeToCommon } from 'deck.gl-voxel';
 import { getCameraOverviewGeometry, projectOverviewPoint } from '../dist/camera-geometry.js';
 
 const placement = new Matrix4().translate([120, 280, 0]).scale([20, 10, 2]);

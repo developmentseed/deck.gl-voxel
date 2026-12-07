@@ -1,4 +1,4 @@
-import type { Vector3, VoxelGeometry } from 'deck.gl-voxel';
+import type { Vector3, VoxelGeometry } from '@developmentseed/deck.gl-voxel';
 import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import type { VoxelDebugChunk, VoxelDebugState } from '../diagnostics.js';
 import { getGridDimensions, getGridLimits } from '../grid-preparation/grid-geometry.js';

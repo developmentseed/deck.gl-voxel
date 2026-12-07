@@ -1,7 +1,5 @@
 import { Deck, MapView, type MapViewState, type PickingInfo } from '@deck.gl/core';
 import type { ChunkInspectorView } from '@deck.gl-voxel/example-ui';
-import { webgpuAdapter } from '@luma.gl/webgpu';
-import { Matrix4 } from '@math.gl/core';
 import {
   type CellMesh,
   cellClipBoundsFromFractions,
@@ -12,7 +10,9 @@ import {
   pickCellMesh,
   type VoxelData,
   type VoxelGeometry,
-} from 'deck.gl-voxel';
+} from '@developmentseed/deck.gl-voxel';
+import { webgpuAdapter } from '@luma.gl/webgpu';
+import { Matrix4 } from '@math.gl/core';
 import {
   type GridViewReader,
   type PreparedGrid,

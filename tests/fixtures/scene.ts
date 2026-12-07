@@ -1,6 +1,6 @@
 import { Deck, MapView, OrbitView } from '@deck.gl/core';
+import { prepareCellMesh, VoxelDepthEffect, VoxelLayer } from '@developmentseed/deck.gl-voxel';
 import { webgpuAdapter } from '@luma.gl/webgpu';
-import { prepareCellMesh, VoxelDepthEffect, VoxelLayer } from 'deck.gl-voxel';
 
 import { ZarrVoxelLayer } from '../../packages/deck.gl-voxel-zarr/src/index.js';
 import { createAccelerationVolume } from './acceleration.js';

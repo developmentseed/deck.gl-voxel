@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { getCellMeshBounds } from 'deck.gl-voxel';
+import { getCellMeshBounds } from '@developmentseed/deck.gl-voxel';
 import {
   openZarrGridReader,
   openZarrGridViewReader,

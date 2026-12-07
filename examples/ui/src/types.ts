@@ -1,4 +1,4 @@
-import type { VoxelGeometry } from 'deck.gl-voxel';
+import type { VoxelGeometry } from '@developmentseed/deck.gl-voxel';
 import type { GridViewReader } from 'deck.gl-voxel-zarr';
 
 /** Gives the inspector access to the current camera and reader. The example owns both. */

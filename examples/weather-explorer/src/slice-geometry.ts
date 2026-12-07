@@ -1,5 +1,5 @@
+import type { NormalizedClipBounds, Vector3 } from '@developmentseed/deck.gl-voxel';
 import { Matrix4 } from '@math.gl/core';
-import type { NormalizedClipBounds, Vector3 } from 'deck.gl-voxel';
 
 /** Keeps the full grid before any slices are applied. */
 export const FULL_BOUNDS: NormalizedClipBounds = [0, 0, 0, 1, 1, 1];

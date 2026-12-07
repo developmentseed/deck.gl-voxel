@@ -1,5 +1,5 @@
 import { type Affine, compose, scale, translation } from '@developmentseed/affine';
-import type { Vector3 } from 'deck.gl-voxel';
+import type { Vector3 } from '@developmentseed/deck.gl-voxel';
 import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import type {
   GridPlacement,

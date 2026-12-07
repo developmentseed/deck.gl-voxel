@@ -1,12 +1,12 @@
 import { CompositeLayer, type DefaultProps, type UpdateParameters } from '@deck.gl/core';
-import { Matrix4 } from '@math.gl/core';
 import {
   type CellMesh,
   getVolumeRegionClipBounds,
   getVoxelVolumeToCommon,
   type VoxelData,
   VoxelLayer,
-} from 'deck.gl-voxel';
+} from '@developmentseed/deck.gl-voxel';
+import { Matrix4 } from '@math.gl/core';
 import { DEFAULT_MAX_CELLS, type PreparedGrid } from './grid-preparation/grid-types.js';
 import { DEFAULT_MAX_CACHE_BYTES, DEFAULT_MAX_REQUESTS } from './grid-reader.js';
 import { createZarrTransport, fetchZarrRequest, type ZarrLoadOptions } from './layer-requests.js';

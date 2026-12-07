@@ -1,4 +1,4 @@
-import type { Vector3 } from 'deck.gl-voxel';
+import type { Vector3 } from '@developmentseed/deck.gl-voxel';
 import type { FieldMetadata, FieldMetadataOptions } from './arrays/array-interpretation.js';
 import { readFieldLevels } from './arrays/array-levels.js';
 import type { Axis } from './arrays/coordinate-metadata.js';

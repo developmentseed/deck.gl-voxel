@@ -1,4 +1,4 @@
-import type { Vector3, VoxelGeometry } from 'deck.gl-voxel';
+import type { Vector3, VoxelGeometry } from '@developmentseed/deck.gl-voxel';
 
 /** State of one logical chunk for the most recent foreground view. Counts refer to logical source chunks. */
 export interface VoxelDebugChunk {

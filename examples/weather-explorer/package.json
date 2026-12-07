@@ -10,10 +10,10 @@
   "dependencies": {
     "@deck.gl-voxel/example-ui": "workspace:*",
     "@deck.gl/core": "9.4.2",
+    "@developmentseed/deck.gl-voxel": "workspace:*",
     "@luma.gl/webgpu": "9.4.2",
     "@math.gl/core": "4.1.0",
     "@mattnucc/gribberish": "1.11.0",
-    "deck.gl-voxel": "workspace:*",
     "deck.gl-voxel-zarr": "workspace:*",
     "lru-cache": "11.5.4",
     "lucide-react": "1.79.0",

@@ -1,6 +1,6 @@
 import type { Affine } from '@developmentseed/affine';
+import type { Vector3 } from '@developmentseed/deck.gl-voxel';
 import type { GeoZarrMetadata } from '@developmentseed/geozarr';
-import type { Vector3 } from 'deck.gl-voxel';
 import type { FieldMetadata } from '../arrays/array-interpretation.js';
 import type { SourceChunkCache } from '../chunks/source-chunk-cache.js';
 

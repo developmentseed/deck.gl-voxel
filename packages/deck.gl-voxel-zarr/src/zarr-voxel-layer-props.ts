@@ -1,4 +1,8 @@
-import type { RaymarchVoxelLayerProps, VoxelCellLayerProps, VoxelData } from 'deck.gl-voxel';
+import type {
+  RaymarchVoxelLayerProps,
+  VoxelCellLayerProps,
+  VoxelData,
+} from '@developmentseed/deck.gl-voxel';
 import type { PreparedGrid } from './grid-preparation/grid-types.js';
 import type { GridReader, ZarrGridReaderOptions } from './grid-reader.js';
 import type { ZarrFetch, ZarrLoadOptions } from './layer-requests.js';

@@ -10,7 +10,7 @@ const packageEntry = fileURLToPath(new URL('../dist/index.d.ts', import.meta.url
 const compiler = fileURLToPath(
   new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),
 );
-const imports = `import { VoxelLayer, type VoxelData, type CellMesh, type VoxelLayerProps } from 'deck.gl-voxel';
+const imports = `import { VoxelLayer, type VoxelData, type CellMesh, type VoxelLayerProps } from '@developmentseed/deck.gl-voxel';
 declare const volume: VoxelData;
 declare const mesh: CellMesh;
 declare const palette: Uint8Array;
@@ -35,7 +35,7 @@ function diagnostics(source) {
           skipLibCheck: true,
           types: [],
           noEmit: true,
-          paths: { 'deck.gl-voxel': [packageEntry] },
+          paths: { '@developmentseed/deck.gl-voxel': [packageEntry] },
         },
         include: ['consumer.mts'],
       }),

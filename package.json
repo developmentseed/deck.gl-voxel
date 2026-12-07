@@ -26,10 +26,10 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.6",
     "@deck.gl/core": "9.4.2",
+    "@developmentseed/deck.gl-voxel": "workspace:*",
     "@luma.gl/core": "9.4.2",
     "@luma.gl/engine": "9.4.2",
     "@luma.gl/webgpu": "9.4.2",
-    "deck.gl-voxel": "workspace:*",
     "lefthook": "2.2.2",
     "playwright": "1.65.0",
     "pngjs": "7.0.0",
